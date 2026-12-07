@@ -1,7 +1,7 @@
 //! Per-phone slots for state that can't merge: each phone writes `<key>.<phone id>`, and
 //! a restore takes the slot written last.
 
-use crate::{VssClient, VssError, VssItem};
+use crate::{VssClient, VssError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8] = b"VSLOT1";
@@ -66,17 +66,18 @@ impl VssClient {
         key: &str,
         phone_id: &str,
         value: Vec<u8>,
-    ) -> Result<VssItem, VssError> {
+    ) -> Result<i64, VssError> {
         let slot_key = slot_key(key, phone_id)?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_millis() as u64);
-        self.store(slot_key, encode(&value, now)).await
+        Ok(self.store(slot_key, encode(&value, now)).await?.version)
     }
 
     /// Key obfuscation doesn't keep prefixes, so this lists every key and filters the
     /// deobfuscated ones.
     pub(crate) async fn newest_slot(&self, key: &str) -> Result<Option<VssSlot>, VssError> {
+        slot_key(key, "phone")?;
         let mut slots = Vec::new();
         for listed in self.list_keys(None).await? {
             let Some(phone_id) = phone_id_of(key, &listed.key) else {

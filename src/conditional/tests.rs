@@ -8,7 +8,10 @@ use tokio::{
 };
 use vss_client_ng::{
     headers::FixedHeaders,
-    types::{ErrorCode, ErrorResponse, GetObjectRequest, GetObjectResponse, Storable},
+    types::{
+        ErrorCode, ErrorResponse, GetObjectRequest, GetObjectResponse, ListKeyVersionsRequest,
+        ListKeyVersionsResponse, Storable,
+    },
 };
 
 #[derive(Clone, Copy, Default)]
@@ -114,6 +117,28 @@ impl Server {
                         }
                         _ => respond(&mut stream, 200, vec![]).await,
                     }
+                } else if path.ends_with("/listKeyVersions") {
+                    let request = ListKeyVersionsRequest::decode(body.as_slice()).unwrap();
+                    let prefix = request.key_prefix.unwrap_or_default();
+                    let key_versions = state
+                        .values
+                        .iter()
+                        .filter(|((store, key), _)| {
+                            *store == request.store_id && key.starts_with(&prefix)
+                        })
+                        .map(|((_, key), kv)| KeyValue {
+                            key: key.clone(),
+                            version: kv.version,
+                            value: vec![],
+                        })
+                        .collect();
+                    drop(state);
+                    let response = ListKeyVersionsResponse {
+                        key_versions,
+                        next_page_token: None,
+                        global_version: None,
+                    };
+                    respond(&mut stream, 200, response.encode_to_vec()).await;
                 } else {
                     assert!(path.ends_with("/getObject"));
                     let request = GetObjectRequest::decode(body.as_slice()).unwrap();
@@ -444,4 +469,106 @@ async fn unconditional_legacy_writer_demonstrates_version_aba_limit() {
         client.get("legacy".into()).await.unwrap().unwrap().value,
         b"C"
     );
+}
+
+struct Recorder(std::sync::Mutex<Vec<Vec<u8>>>);
+
+impl crate::VssMergeHandler for Recorder {
+    fn merge(&self, stored: Vec<u8>) -> Result<(), crate::VssMergeHandlerError> {
+        self.0.lock().unwrap().push(stored);
+        Ok(())
+    }
+
+    fn build(&self) -> Result<Vec<u8>, crate::VssMergeHandlerError> {
+        Ok(b"merged".to_vec())
+    }
+}
+
+/// Runs a blocking merge the way the apps call it: on a thread with no runtime.
+async fn put_merged(
+    client: VssClient,
+    seen_version: i64,
+) -> (Result<i64, crate::VssMergeError>, Vec<Vec<u8>>) {
+    tokio::task::spawn_blocking(move || {
+        std::thread::spawn(move || {
+            let handler = Recorder(Default::default());
+            let result = crate::merge::put_merged(&client, "WALLET", seen_version, &handler);
+            (result, handler.0.into_inner().unwrap())
+        })
+        .join()
+        .unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_reads_the_other_phones_copy_through_the_obfuscated_key_and_writes_after_it() {
+    let server = Server::new().await;
+    let other_phone = server.client("merge").await;
+    let item = ConditionalKeyValue {
+        key: "WALLET".into(),
+        value: b"theirs".to_vec(),
+        expected_version: 0,
+    };
+    other_phone.put_conditional(vec![item]).await.unwrap();
+
+    let (result, merged) = put_merged(server.client("merge").await, 0).await;
+
+    assert_eq!(result.unwrap(), 2);
+    assert_eq!(merged, vec![b"theirs".to_vec()]);
+    let stored = other_phone.get("WALLET".into()).await.unwrap().unwrap();
+    assert_eq!((stored.value, stored.version), (b"merged".to_vec(), 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_does_not_decrypt_is_written_over_at_its_listed_version() {
+    let server = Server::new().await;
+    let client = server.client("merge").await;
+    let key = client.build_key("WALLET");
+    server.store.lock().await.values.insert(
+        ("merge".into(), key.clone()),
+        KeyValue {
+            key,
+            value: b"not a storable".to_vec(),
+            version: 3,
+        },
+    );
+
+    let (result, merged) = put_merged(client, 0).await;
+
+    assert_eq!(result.unwrap(), 4);
+    assert!(merged.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_reads_the_slot_written_last_and_skips_unreadable_ones() {
+    let server = Server::new().await;
+    let client = server.client("slots").await;
+    client
+        .put_slot("ATTEMPT", "pixel", b"older".to_vec())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    client
+        .put_slot("ATTEMPT", "iphone", b"newer".to_vec())
+        .await
+        .unwrap();
+    client
+        .store("ATTEMPT.raw".into(), b"no envelope".to_vec())
+        .await
+        .unwrap();
+    client
+        .store("OTHER.pixel".into(), b"unrelated".to_vec())
+        .await
+        .unwrap();
+
+    let newest = client.newest_slot("ATTEMPT").await.unwrap().unwrap();
+
+    assert_eq!(
+        (newest.phone_id.as_str(), newest.value.as_slice()),
+        ("iphone", &b"newer"[..])
+    );
+    assert!(client.newest_slot("NONE").await.unwrap().is_none());
+    assert!(client.newest_slot("").await.is_err());
 }

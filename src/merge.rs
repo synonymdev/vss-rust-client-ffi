@@ -130,10 +130,15 @@ pub(crate) fn put_merged(
     handler: &dyn VssMergeHandler,
 ) -> Result<i64, VssMergeError> {
     validate_key(key)?;
+    // After a conflict any listed version may be another phone's, even the seen one: an
+    // older app can reset the key to one, and a racing phone then writes the seen version.
+    let mut seen_version = Some(seen_version);
     for _ in 0..MERGE_ATTEMPTS {
         let (expected_version, stored) = match store.listed_version(key)? {
             None => (0, None),
-            Some(listed) if !is_new_version(listed, seen_version) => (listed, None),
+            Some(listed) if seen_version.is_some_and(|seen| !is_new_version(listed, seen)) => {
+                (listed, None)
+            }
             Some(listed) => match store.read(key)? {
                 Stored::Missing => (0, None),
                 Stored::Value { value, version } => (version, Some(value)),
@@ -157,7 +162,7 @@ pub(crate) fn put_merged(
         };
         match store.put(item) {
             Ok(version) => return Ok(version),
-            Err(ConditionalWriteError::Conflict) => continue,
+            Err(ConditionalWriteError::Conflict) => seen_version = None,
             Err(error) => return Err(error.into()),
         }
     }

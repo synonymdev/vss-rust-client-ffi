@@ -146,15 +146,19 @@ fn merge(rule: &Rule, local: Option<Value>, stored: Option<Value>) -> Option<Val
 fn merge_values(rule: &Rule, local: Option<Value>, stored: Option<Value>) -> Option<Value> {
     let local = local.filter(|value| !value.is_null());
     let stored = stored.filter(|value| !value.is_null());
+    // Nested rules still run when one side lacks the object, so its fields drop as listed.
+    let empty = || Some(Value::Object(Map::new()));
     let (local, stored) = match (rule, local, stored) {
         (Drop, _, _) => return None,
+        (PerKey(_) | Fields(_), None, Some(stored)) if stored.is_object() => (empty()?, stored),
+        (PerKey(_) | Fields(_), Some(local), None) if local.is_object() => (local, empty()?),
         (_, None, stored) => return stored,
         (_, local, None) => return local,
         (_, Some(local), Some(stored)) => (local, stored),
     };
     Some(match rule {
         Drop | Local => local,
-        Max => match (local.as_f64(), stored.as_f64()) {
+        Max => match (number(&local), number(&stored)) {
             (Some(mine), Some(theirs)) if theirs > mine => stored,
             _ => local,
         },
@@ -175,6 +179,16 @@ fn merge_values(rule: &Rule, local: Option<Value>, stored: Option<Value>) -> Opt
                 .map_or(&Local, |(_, rule)| rule)
         }),
     })
+}
+
+/// A number exactly, for any value a u64 or i64 holds, then as a float.
+fn number(value: &Value) -> Option<(i128, f64)> {
+    let exact = value
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| value.as_u64().map(i128::from));
+    let float = value.as_f64()?;
+    Some((exact.unwrap_or(float as i128), float))
 }
 
 fn union(local: Value, stored: Value, same: impl Fn(&Value, &Value) -> bool) -> Value {
@@ -302,6 +316,29 @@ mod tests {
                 },
                 "hwWalletNames": {"w1": "Mine", "w2": "Other"},
             })
+        );
+    }
+
+    #[test]
+    fn phone_only_fields_drop_when_this_phone_has_no_cache() {
+        let stored = json!({"cache": {"balance": {"sats": 5}, "deletedActivities": ["a"]}});
+        assert_eq!(
+            merged("METADATA", json!({"cache": null}), stored.clone()),
+            json!({"cache": {"deletedActivities": ["a"]}})
+        );
+        assert_eq!(
+            merged("METADATA", stored, json!({})),
+            json!({"cache": {"deletedActivities": ["a"]}})
+        );
+    }
+
+    #[test]
+    fn counters_compare_exactly_past_float_precision() {
+        let wallet = |index: u64| json!({"privatePaykitHighestReservedReceiveIndexByAddressType": {"t": index}});
+        let big = u64::MAX - 1;
+        assert_eq!(
+            merged("WALLET", wallet(big), wallet(big + 1)),
+            wallet(big + 1)
         );
     }
 

@@ -276,3 +276,16 @@ fn a_startup_merge_skips_a_copy_it_holds() {
     assert!(handler.merged.lock().unwrap().is_empty());
     assert_eq!(store.state.lock().unwrap().reads, 1);
 }
+
+#[test]
+fn after_a_conflict_a_copy_at_the_seen_version_is_still_merged() {
+    // An older app reset the key to one; a racing phone then wrote the seen version two.
+    let store = FakeStore::with(b"legacy", LEGACY_VERSION);
+    store.state.lock().unwrap().racing = vec![b"racing".to_vec()];
+    let handler = Handler::default();
+    assert_eq!(put_merged(&store, "WALLET", 2, &handler).unwrap(), 3);
+    assert_eq!(
+        *handler.merged.lock().unwrap(),
+        vec![b"legacy".to_vec(), b"racing".to_vec()]
+    );
+}

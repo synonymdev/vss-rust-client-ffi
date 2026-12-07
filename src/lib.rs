@@ -378,13 +378,10 @@ pub fn vss_mark_seen(key: String, value: Vec<u8>) -> Result<(), VssError> {
 }
 
 /// Writes this phone's copy of `key` in its own slot, `<key>.<phone_id>`, which only this
-/// phone writes. A restore reads the newest slot with [`vss_get_newest_slot`].
+/// phone writes, and returns its version. A restore reads the newest slot with
+/// [`vss_get_newest_slot`].
 #[uniffi::export]
-pub async fn vss_put_slot(
-    key: String,
-    phone_id: String,
-    value: Vec<u8>,
-) -> Result<VssItem, VssError> {
+pub async fn vss_put_slot(key: String, phone_id: String, value: Vec<u8>) -> Result<i64, VssError> {
     execute_async!(async move {
         let client = try_get_client()?;
         client.put_slot(&key, &phone_id, value).await
