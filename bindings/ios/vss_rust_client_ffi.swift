@@ -395,7 +395,29 @@ fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
 
 
 // Public interface members begin here.
+// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+private let IDX_CALLBACK_FREE: Int32 = 0
+// Callback return codes
+private let UNIFFI_CALLBACK_SUCCESS: Int32 = 0
+private let UNIFFI_CALLBACK_ERROR: Int32 = 1
+private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
+    typealias FfiType = UInt64
+    typealias SwiftType = UInt64
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt64 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
@@ -495,6 +517,232 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
         writeBytes(&buf, value)
     }
 }
+
+
+
+
+/**
+ * Merges a stored copy into the app's state and builds the value to write.
+ */
+public protocol VssMergeHandler: AnyObject, Sendable {
+
+    /**
+     * Applies a stored copy another phone wrote. Return `Undecodable` for a copy this
+     * build cannot read, so the write replaces it; any other error stops the write.
+     */
+    func merge(stored: Data) throws
+
+    /**
+     * Builds the value to write, after any merge.
+     */
+    func build() throws  -> Data
+
+}
+/**
+ * Merges a stored copy into the app's state and builds the value to write.
+ */
+open class VssMergeHandlerImpl: VssMergeHandler, @unchecked Sendable {
+    fileprivate let pointer: UnsafeMutableRawPointer!
+
+    /// Used to instantiate a [FFIObject] without an actual pointer, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoPointer {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromRawPointer pointer: UnsafeMutableRawPointer) {
+        self.pointer = pointer
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noPointer: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing [Pointer] the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noPointer: NoPointer) {
+        self.pointer = nil
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiClonePointer() -> UnsafeMutableRawPointer {
+        return try! rustCall { uniffi_vss_rust_client_ffi_fn_clone_vssmergehandler(self.pointer, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        guard let pointer = pointer else {
+            return
+        }
+
+        try! rustCall { uniffi_vss_rust_client_ffi_fn_free_vssmergehandler(pointer, $0) }
+    }
+
+
+
+
+    /**
+     * Applies a stored copy another phone wrote. Return `Undecodable` for a copy this
+     * build cannot read, so the write replaces it; any other error stops the write.
+     */
+open func merge(stored: Data)throws   {try rustCallWithError(FfiConverterTypeVssMergeHandlerError_lift) {
+    uniffi_vss_rust_client_ffi_fn_method_vssmergehandler_merge(self.uniffiClonePointer(),
+        FfiConverterData.lower(stored),$0
+    )
+}
+}
+
+    /**
+     * Builds the value to write, after any merge.
+     */
+open func build()throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeVssMergeHandlerError_lift) {
+    uniffi_vss_rust_client_ffi_fn_method_vssmergehandler_build(self.uniffiClonePointer(),$0
+    )
+})
+}
+
+
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceVssMergeHandler {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // This creates 1-element array, since this seems to be the only way to construct a const
+    // pointer that we can pass to the Rust code.
+    static let vtable: [UniffiVTableCallbackInterfaceVssMergeHandler] = [UniffiVTableCallbackInterfaceVssMergeHandler(
+        merge: { (
+            uniffiHandle: UInt64,
+            stored: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeVssMergeHandler.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.merge(
+                     stored: try FfiConverterData.lift(stored)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeVssMergeHandlerError_lower
+            )
+        },
+        build: { (
+            uniffiHandle: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> Data in
+                guard let uniffiObj = try? FfiConverterTypeVssMergeHandler.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.build(
+                )
+            }
+
+
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterData.lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeVssMergeHandlerError_lower
+            )
+        },
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            let result = try? FfiConverterTypeVssMergeHandler.handleMap.remove(handle: uniffiHandle)
+            if result == nil {
+                print("Uniffi callback interface VssMergeHandler: handle missing in uniffiFree")
+            }
+        }
+    )]
+}
+
+private func uniffiCallbackInitVssMergeHandler() {
+    uniffi_vss_rust_client_ffi_fn_init_callback_vtable_vssmergehandler(UniffiCallbackInterfaceVssMergeHandler.vtable)
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVssMergeHandler: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<VssMergeHandler>()
+
+    typealias FfiType = UnsafeMutableRawPointer
+    typealias SwiftType = VssMergeHandler
+
+    public static func lift(_ pointer: UnsafeMutableRawPointer) throws -> VssMergeHandler {
+        return VssMergeHandlerImpl(unsafeFromRawPointer: pointer)
+    }
+
+    public static func lower(_ value: VssMergeHandler) -> UnsafeMutableRawPointer {
+        guard let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: handleMap.insert(obj: value))) else {
+            fatalError("Cast to UnsafeMutableRawPointer failed")
+        }
+        return ptr
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VssMergeHandler {
+        let v: UInt64 = try readInt(&buf)
+        // The Rust code won't compile if a pointer won't fit in a UInt64.
+        // We have to go via `UInt` because that's the thing that's the size of a pointer.
+        let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: v))
+        if (ptr == nil) {
+            throw UniffiInternalError.unexpectedNullPointer
+        }
+        return try lift(ptr!)
+    }
+
+    public static func write(_ value: VssMergeHandler, into buf: inout [UInt8]) {
+        // This fiddling is because `Int` is the thing that's the same size as a pointer.
+        // The Rust code won't compile if a pointer won't fit in a `UInt64`.
+        writeInt(&buf, UInt64(bitPattern: Int64(Int(bitPattern: lower(value)))))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVssMergeHandler_lift(_ pointer: UnsafeMutableRawPointer) throws -> VssMergeHandler {
+    return try FfiConverterTypeVssMergeHandler.lift(pointer)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVssMergeHandler_lower(_ value: VssMergeHandler) -> UnsafeMutableRawPointer {
+    return FfiConverterTypeVssMergeHandler.lower(value)
+}
+
+
 
 
 /**
@@ -857,6 +1105,93 @@ public func FfiConverterTypeVssItem_lift(_ buf: RustBuffer) throws -> VssItem {
 #endif
 public func FfiConverterTypeVssItem_lower(_ value: VssItem) -> RustBuffer {
     return FfiConverterTypeVssItem.lower(value)
+}
+
+
+/**
+ * One phone's slot of a key.
+ */
+public struct VssSlot {
+    public var phoneId: String
+    public var value: Data
+    /**
+     * Milliseconds since the Unix epoch, by the writing phone's clock.
+     */
+    public var writtenAtMs: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(phoneId: String, value: Data,
+        /**
+         * Milliseconds since the Unix epoch, by the writing phone's clock.
+         */writtenAtMs: UInt64) {
+        self.phoneId = phoneId
+        self.value = value
+        self.writtenAtMs = writtenAtMs
+    }
+}
+
+#if compiler(>=6)
+extension VssSlot: Sendable {}
+#endif
+
+
+extension VssSlot: Equatable, Hashable {
+    public static func ==(lhs: VssSlot, rhs: VssSlot) -> Bool {
+        if lhs.phoneId != rhs.phoneId {
+            return false
+        }
+        if lhs.value != rhs.value {
+            return false
+        }
+        if lhs.writtenAtMs != rhs.writtenAtMs {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(phoneId)
+        hasher.combine(value)
+        hasher.combine(writtenAtMs)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVssSlot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VssSlot {
+        return
+            try VssSlot(
+                phoneId: FfiConverterString.read(from: &buf),
+                value: FfiConverterData.read(from: &buf),
+                writtenAtMs: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: VssSlot, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.phoneId, into: &buf)
+        FfiConverterData.write(value.value, into: &buf)
+        FfiConverterUInt64.write(value.writtenAtMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVssSlot_lift(_ buf: RustBuffer) throws -> VssSlot {
+    return try FfiConverterTypeVssSlot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVssSlot_lower(_ value: VssSlot) -> RustBuffer {
+    return FfiConverterTypeVssSlot.lower(value)
 }
 
 
@@ -1286,6 +1621,239 @@ extension VssFilterType: Equatable, Hashable {}
 
 
 
+
+/**
+ * Nothing was written unless the call returned a version, except `OutcomeUnknown`.
+ */
+public enum VssMergeError: Swift.Error {
+
+
+
+    case ClientNotInitialized
+    case InvalidInput(reason: String
+    )
+    case Handler(reason: String
+    )
+    case Read(errorDetails: String
+    )
+    case Conflict
+    case Rejected
+    case OutcomeUnknown
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVssMergeError: FfiConverterRustBuffer {
+    typealias SwiftType = VssMergeError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VssMergeError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+
+
+
+        case 1: return .ClientNotInitialized
+        case 2: return .InvalidInput(
+            reason: try FfiConverterString.read(from: &buf)
+            )
+        case 3: return .Handler(
+            reason: try FfiConverterString.read(from: &buf)
+            )
+        case 4: return .Read(
+            errorDetails: try FfiConverterString.read(from: &buf)
+            )
+        case 5: return .Conflict
+        case 6: return .Rejected
+        case 7: return .OutcomeUnknown
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: VssMergeError, into buf: inout [UInt8]) {
+        switch value {
+
+
+
+
+
+        case .ClientNotInitialized:
+            writeInt(&buf, Int32(1))
+
+
+        case let .InvalidInput(reason):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(reason, into: &buf)
+
+
+        case let .Handler(reason):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(reason, into: &buf)
+
+
+        case let .Read(errorDetails):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(errorDetails, into: &buf)
+
+
+        case .Conflict:
+            writeInt(&buf, Int32(5))
+
+
+        case .Rejected:
+            writeInt(&buf, Int32(6))
+
+
+        case .OutcomeUnknown:
+            writeInt(&buf, Int32(7))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVssMergeError_lift(_ buf: RustBuffer) throws -> VssMergeError {
+    return try FfiConverterTypeVssMergeError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVssMergeError_lower(_ value: VssMergeError) -> RustBuffer {
+    return FfiConverterTypeVssMergeError.lower(value)
+}
+
+
+extension VssMergeError: Equatable, Hashable {}
+
+
+
+
+extension VssMergeError: Foundation.LocalizedError {
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+}
+
+
+
+
+
+public enum VssMergeHandlerError: Swift.Error {
+
+
+
+    case Undecodable(reason: String
+    )
+    case Failed(reason: String
+    )
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVssMergeHandlerError: FfiConverterRustBuffer {
+    typealias SwiftType = VssMergeHandlerError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VssMergeHandlerError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+
+
+
+        case 1: return .Undecodable(
+            reason: try FfiConverterString.read(from: &buf)
+            )
+        case 2: return .Failed(
+            reason: try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: VssMergeHandlerError, into buf: inout [UInt8]) {
+        switch value {
+
+
+
+
+
+        case let .Undecodable(reason):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(reason, into: &buf)
+
+
+        case let .Failed(reason):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(reason, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVssMergeHandlerError_lift(_ buf: RustBuffer) throws -> VssMergeHandlerError {
+    return try FfiConverterTypeVssMergeHandlerError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVssMergeHandlerError_lower(_ value: VssMergeHandlerError) -> RustBuffer {
+    return FfiConverterTypeVssMergeHandlerError.lower(value)
+}
+
+
+extension VssMergeHandlerError: Equatable, Hashable {}
+
+
+
+
+extension VssMergeHandlerError: Foundation.LocalizedError {
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+}
+
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
+    typealias SwiftType = Int64?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterInt64.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterInt64.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -1329,6 +1897,30 @@ fileprivate struct FfiConverterOptionTypeVssItem: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeVssItem.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeVssSlot: FfiConverterRustBuffer {
+    typealias SwiftType = VssSlot?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeVssSlot.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeVssSlot.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -1586,6 +2178,24 @@ public func vssGet(key: String)async throws  -> VssItem?  {
         )
 }
 /**
+ * Reads the slot of `key` written last, by the writing phone's clock, or `None`.
+ * Slots this build can't read are skipped.
+ */
+public func vssGetNewestSlot(key: String)async throws  -> VssSlot?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_vss_rust_client_ffi_fn_func_vss_get_newest_slot(FfiConverterString.lower(key)
+                )
+            },
+            pollFunc: ffi_vss_rust_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_vss_rust_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_vss_rust_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeVssSlot.lift,
+            errorHandler: FfiConverterTypeVssError_lift
+        )
+}
+/**
  * Deletes a key-value pair using the dedicated LDK client.
  */
 public func vssLdkDelete(key: String, namespace: LdkNamespace)async throws  -> Bool  {
@@ -1745,6 +2355,45 @@ public func vssListKeys(prefix: String?)async throws  -> [KeyVersion]  {
         )
 }
 /**
+ * Records `value` as a copy of `key` this phone holds, such as one it restored, so
+ * later merges skip it. A new client starts with none.
+ */
+public func vssMarkSeen(key: String, value: Data)throws   {try rustCallWithError(FfiConverterTypeVssError_lift) {
+    uniffi_vss_rust_client_ffi_fn_func_vss_mark_seen(
+        FfiConverterString.lower(key),
+        FfiConverterData.lower(value),$0
+    )
+}
+}
+/**
+ * Merges another phone's copy of a Bitkit `WALLET` or `METADATA` backup into this
+ * phone's and returns the merged JSON, for the app to apply locally and upload. A
+ * stored copy that isn't a JSON object is `Undecodable`, so a merge loop writes over it.
+ */
+public func vssMergeJson(category: String, local: Data, stored: Data)throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeVssMergeHandlerError_lift) {
+    uniffi_vss_rust_client_ffi_fn_func_vss_merge_json(
+        FfiConverterString.lower(category),
+        FfiConverterData.lower(local),
+        FfiConverterData.lower(stored),$0
+    )
+})
+}
+/**
+ * Merges a stored copy of `key` this phone hasn't seen, without writing. Returns the
+ * stored version to save as the next `seen_version`, or `None` when nothing new is
+ * stored. Blocking, like [`vss_put_merged`].
+ */
+public func vssMergeStored(key: String, seenVersion: Int64, handler: VssMergeHandler)throws  -> Int64?  {
+    return try  FfiConverterOptionInt64.lift(try rustCallWithError(FfiConverterTypeVssMergeError_lift) {
+    uniffi_vss_rust_client_ffi_fn_func_vss_merge_stored(
+        FfiConverterString.lower(key),
+        FfiConverterInt64.lower(seenVersion),
+        FfiConverterTypeVssMergeHandler_lower(handler),$0
+    )
+})
+}
+/**
  * Creates a new VSS client without authentication.
  *
  * This constructor is rejected. Unauthenticated VSS previously encrypted
@@ -1859,6 +2508,48 @@ public func vssPutConditional(items: [ConditionalKeyValue])async throws  -> [Key
             freeFunc: ffi_vss_rust_client_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterSequenceTypeKeyVersion.lift,
             errorHandler: FfiConverterTypeConditionalWriteError_lift
+        )
+}
+/**
+ * Writes `key` after merging a stored copy this phone hasn't seen, and returns the
+ * written version. Pass the version the last merge or write returned as `seen_version`
+ * (zero when none); save the returned one for the next call.
+ *
+ * Lists the stored version first and downloads only a copy that may be new: any other
+ * version than `seen_version`, and always version one, which older apps write. The
+ * handler merges it, then builds the value, written conditionally at the version read.
+ * A conflict starts over, up to five times. A stored copy that doesn't decrypt or
+ * decode, or that the handler reports `Undecodable`, is written over.
+ *
+ * Blocking: call it off the main thread. The handler runs with no runtime held, so it
+ * may call this client, from any thread.
+ */
+public func vssPutMerged(key: String, seenVersion: Int64, handler: VssMergeHandler)throws  -> Int64  {
+    return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeVssMergeError_lift) {
+    uniffi_vss_rust_client_ffi_fn_func_vss_put_merged(
+        FfiConverterString.lower(key),
+        FfiConverterInt64.lower(seenVersion),
+        FfiConverterTypeVssMergeHandler_lower(handler),$0
+    )
+})
+}
+/**
+ * Writes this phone's copy of `key` in its own slot, `<key>.<phone_id>`, which only this
+ * phone writes, and returns its version. A restore reads the newest slot with
+ * [`vss_get_newest_slot`].
+ */
+public func vssPutSlot(key: String, phoneId: String, value: Data)async throws  -> Int64  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_vss_rust_client_ffi_fn_func_vss_put_slot(FfiConverterString.lower(key),FfiConverterString.lower(phoneId),FfiConverterData.lower(value)
+                )
+            },
+            pollFunc: ffi_vss_rust_client_ffi_rust_future_poll_i64,
+            completeFunc: ffi_vss_rust_client_ffi_rust_future_complete_i64,
+            freeFunc: ffi_vss_rust_client_ffi_rust_future_free_i64,
+            liftFunc: FfiConverterInt64.lift,
+            errorHandler: FfiConverterTypeVssError_lift
         )
 }
 /**
@@ -1984,6 +2675,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_get() != 51694) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_vss_rust_client_ffi_checksum_func_vss_get_newest_slot() != 3627) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_delete() != 46664) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -2005,6 +2699,15 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_list_keys() != 21638) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_vss_rust_client_ffi_checksum_func_vss_mark_seen() != 63985) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_vss_rust_client_ffi_checksum_func_vss_merge_json() != 39993) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_vss_rust_client_ffi_checksum_func_vss_merge_stored() != 31061) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_new_client() != 27788) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -2015,6 +2718,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_conditional() != 20681) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_merged() != 8127) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_slot() != 42659) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_with_key_prefix() != 49391) {
@@ -2029,7 +2738,14 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_store() != 42494) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_vss_rust_client_ffi_checksum_method_vssmergehandler_merge() != 51042) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_vss_rust_client_ffi_checksum_method_vssmergehandler_build() != 10219) {
+        return InitializationResult.apiChecksumMismatch
+    }
 
+    uniffiCallbackInitVssMergeHandler()
     return InitializationResult.ok
 }()
 
