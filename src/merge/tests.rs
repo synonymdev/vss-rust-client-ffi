@@ -289,3 +289,40 @@ fn after_a_conflict_a_copy_at_the_seen_version_is_still_merged() {
         vec![b"legacy".to_vec(), b"racing".to_vec()]
     );
 }
+
+#[test]
+fn transport_failures_are_unavailable_and_auth_failures_are_not() {
+    let details = || "x".to_owned();
+    for error in [
+        VssError::ConnectionError {
+            error_details: details(),
+        },
+        VssError::NetworkError {
+            error_details: details(),
+        },
+        VssError::UnknownError {
+            error_details: details(),
+        },
+    ] {
+        assert!(matches!(
+            VssMergeError::from(error),
+            VssMergeError::Unavailable { .. }
+        ));
+    }
+    for error in [
+        VssError::AuthError {
+            error_details: details(),
+        },
+        VssError::InvalidData {
+            error_details: details(),
+        },
+        VssError::ListError {
+            error_details: details(),
+        },
+    ] {
+        assert!(matches!(
+            VssMergeError::from(error),
+            VssMergeError::Read { .. }
+        ));
+    }
+}

@@ -1634,7 +1634,15 @@ public enum VssMergeError: Swift.Error {
     )
     case Handler(reason: String
     )
+    /**
+     * The server rejected the request or the stored copy can't be read: retrying won't help.
+     */
     case Read(errorDetails: String
+    )
+    /**
+     * The server could not be reached or failed for now: retry later.
+     */
+    case Unavailable(errorDetails: String
     )
     case Conflict
     case Rejected
@@ -1665,9 +1673,12 @@ public struct FfiConverterTypeVssMergeError: FfiConverterRustBuffer {
         case 4: return .Read(
             errorDetails: try FfiConverterString.read(from: &buf)
             )
-        case 5: return .Conflict
-        case 6: return .Rejected
-        case 7: return .OutcomeUnknown
+        case 5: return .Unavailable(
+            errorDetails: try FfiConverterString.read(from: &buf)
+            )
+        case 6: return .Conflict
+        case 7: return .Rejected
+        case 8: return .OutcomeUnknown
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -1699,16 +1710,21 @@ public struct FfiConverterTypeVssMergeError: FfiConverterRustBuffer {
             FfiConverterString.write(errorDetails, into: &buf)
 
 
-        case .Conflict:
+        case let .Unavailable(errorDetails):
             writeInt(&buf, Int32(5))
+            FfiConverterString.write(errorDetails, into: &buf)
 
 
-        case .Rejected:
+        case .Conflict:
             writeInt(&buf, Int32(6))
 
 
-        case .OutcomeUnknown:
+        case .Rejected:
             writeInt(&buf, Int32(7))
+
+
+        case .OutcomeUnknown:
+            writeInt(&buf, Int32(8))
 
         }
     }
