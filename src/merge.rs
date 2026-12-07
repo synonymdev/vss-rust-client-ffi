@@ -1,0 +1,252 @@
+//! Merge-before-write for keys that several phones of one wallet write.
+//!
+//! Each write first lists the stored version, merges a stored copy this phone has not
+//! seen, then writes conditionally at the version it read and retries on a conflict.
+//! The app's handler runs with no runtime held, so it may call this client again.
+
+use crate::{ConditionalKeyValue, ConditionalWriteError, VssClient, VssError};
+use bitcoin::hashes::{sha256, Hash};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use thiserror::Error;
+
+/// The version older apps leave behind: their unconditional writes reset a key to one,
+/// so a copy at this version may hold another phone's changes whatever was seen before.
+pub const LEGACY_VERSION: i64 = 1;
+const MERGE_ATTEMPTS: usize = 5;
+
+/// Whether a copy stored at `stored` may hold changes this phone has not seen at `seen`.
+pub fn is_new_version(stored: i64, seen: i64) -> bool {
+    stored != seen || stored == LEGACY_VERSION
+}
+
+/// Merges a stored copy into the app's state and builds the value to write.
+#[uniffi::export(with_foreign)]
+pub trait VssMergeHandler: Send + Sync {
+    /// Applies a stored copy another phone wrote. Return `Undecodable` for a copy this
+    /// build cannot read, so the write replaces it; any other error stops the write.
+    fn merge(&self, stored: Vec<u8>) -> Result<(), VssMergeHandlerError>;
+    /// Builds the value to write, after any merge.
+    fn build(&self) -> Result<Vec<u8>, VssMergeHandlerError>;
+}
+
+#[derive(Error, Debug, uniffi::Error)]
+pub enum VssMergeHandlerError {
+    #[error("The stored copy cannot be decoded: {reason}")]
+    Undecodable { reason: String },
+    #[error("The merge failed: {reason}")]
+    Failed { reason: String },
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for VssMergeHandlerError {
+    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Failed {
+            reason: error.reason,
+        }
+    }
+}
+
+/// Nothing was written unless the call returned a version, except `OutcomeUnknown`.
+#[derive(Error, Debug, uniffi::Error)]
+pub enum VssMergeError {
+    #[error("VSS client is not initialized")]
+    ClientNotInitialized,
+    #[error("Invalid merge: {reason}")]
+    InvalidInput { reason: String },
+    #[error("The merge handler failed: {reason}")]
+    Handler { reason: String },
+    #[error("Reading the stored copy failed: {error_details}")]
+    Read { error_details: String },
+    #[error("Another phone kept writing; retry later")]
+    Conflict,
+    #[error("The server rejected the write")]
+    Rejected,
+    #[error("The write outcome is unknown; merge again before the next write")]
+    OutcomeUnknown,
+}
+
+impl From<VssMergeHandlerError> for VssMergeError {
+    fn from(error: VssMergeHandlerError) -> Self {
+        Self::Handler {
+            reason: error.to_string(),
+        }
+    }
+}
+
+impl From<VssError> for VssMergeError {
+    fn from(error: VssError) -> Self {
+        Self::Read {
+            error_details: error.to_string(),
+        }
+    }
+}
+
+/// Digests of the copies this client wrote, merged or restored, per key, so a phone
+/// never merges its own copy back over what changed here since.
+#[derive(Clone, Default)]
+pub(crate) struct SeenDigests(Arc<Mutex<HashMap<String, HashSet<[u8; 32]>>>>);
+
+impl SeenDigests {
+    pub(crate) fn contains(&self, key: &str, value: &[u8]) -> bool {
+        let seen = self.0.lock().unwrap();
+        seen.get(key)
+            .is_some_and(|digests| digests.contains(&digest(value)))
+    }
+
+    pub(crate) fn mark(&self, key: &str, value: &[u8]) {
+        let mut seen = self.0.lock().unwrap();
+        seen.entry(key.to_owned())
+            .or_default()
+            .insert(digest(value));
+    }
+}
+
+fn digest(value: &[u8]) -> [u8; 32] {
+    sha256::Hash::hash(value).to_byte_array()
+}
+
+pub(crate) enum Stored {
+    Missing,
+    Value {
+        value: Vec<u8>,
+        version: i64,
+    },
+    /// Present, but its bytes don't decrypt or decode with this build.
+    Unreadable,
+}
+
+/// The store operations the loop needs; each one blocks only for its own request.
+pub(crate) trait MergeStore {
+    fn listed_version(&self, key: &str) -> Result<Option<i64>, VssError>;
+    fn read(&self, key: &str) -> Result<Stored, VssError>;
+    fn put(&self, item: ConditionalKeyValue) -> Result<i64, ConditionalWriteError>;
+    fn seen(&self) -> &SeenDigests;
+}
+
+pub(crate) fn put_merged(
+    store: &impl MergeStore,
+    key: &str,
+    seen_version: i64,
+    handler: &dyn VssMergeHandler,
+) -> Result<i64, VssMergeError> {
+    validate_key(key)?;
+    for _ in 0..MERGE_ATTEMPTS {
+        let (expected_version, stored) = match store.listed_version(key)? {
+            None => (0, None),
+            Some(listed) if !is_new_version(listed, seen_version) => (listed, None),
+            Some(listed) => match store.read(key)? {
+                Stored::Missing => (0, None),
+                Stored::Value { value, version } => (version, Some(value)),
+                // Written over at the version listed before the read.
+                Stored::Unreadable => (listed, None),
+            },
+        };
+        if let Some(value) = stored.filter(|value| !store.seen().contains(key, value)) {
+            match handler.merge(value.clone()) {
+                Ok(()) => store.seen().mark(key, &value),
+                Err(VssMergeHandlerError::Undecodable { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let value = handler.build()?;
+        store.seen().mark(key, &value);
+        let item = ConditionalKeyValue {
+            key: key.to_owned(),
+            value,
+            expected_version,
+        };
+        match store.put(item) {
+            Ok(version) => return Ok(version),
+            Err(ConditionalWriteError::Conflict) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(VssMergeError::Conflict)
+}
+
+/// Merges a stored copy without writing. Returns the stored version once merged or
+/// already held, or `None` when nothing new is stored.
+pub(crate) fn merge_stored(
+    store: &impl MergeStore,
+    key: &str,
+    seen_version: i64,
+    handler: &dyn VssMergeHandler,
+) -> Result<Option<i64>, VssMergeError> {
+    validate_key(key)?;
+    match store.listed_version(key)? {
+        Some(listed) if is_new_version(listed, seen_version) => {}
+        _ => return Ok(None),
+    }
+    let (value, version) = match store.read(key)? {
+        Stored::Missing => return Ok(None),
+        Stored::Unreadable => {
+            return Err(VssMergeError::Read {
+                error_details: "The stored copy cannot be decrypted or decoded".into(),
+            })
+        }
+        Stored::Value { value, version } => (value, version),
+    };
+    if !store.seen().contains(key, &value) {
+        handler.merge(value.clone())?;
+        store.seen().mark(key, &value);
+    }
+    Ok(Some(version))
+}
+
+fn validate_key(key: &str) -> Result<(), VssMergeError> {
+    if key.is_empty() {
+        return Err(VssMergeError::InvalidInput {
+            reason: "The key must be nonempty".into(),
+        });
+    }
+    Ok(())
+}
+
+impl From<ConditionalWriteError> for VssMergeError {
+    fn from(error: ConditionalWriteError) -> Self {
+        match error {
+            ConditionalWriteError::ClientNotInitialized => Self::ClientNotInitialized,
+            ConditionalWriteError::InvalidInput { reason } => Self::InvalidInput { reason },
+            ConditionalWriteError::Conflict => Self::Conflict,
+            ConditionalWriteError::Rejected => Self::Rejected,
+            ConditionalWriteError::OutcomeUnknown => Self::OutcomeUnknown,
+        }
+    }
+}
+
+/// Runs each request on the shared runtime alone, so the runtime is free while the
+/// handler runs and the handler may call this client again from any thread.
+impl MergeStore for VssClient {
+    fn listed_version(&self, key: &str) -> Result<Option<i64>, VssError> {
+        let listed = crate::block_on(self.list_keys(Some(key.to_owned())))?;
+        Ok(listed
+            .into_iter()
+            .find(|item| item.key == key)
+            .map(|item| item.version))
+    }
+
+    fn read(&self, key: &str) -> Result<Stored, VssError> {
+        match crate::block_on(self.get(key.to_owned())) {
+            Ok(None) => Ok(Stored::Missing),
+            Ok(Some(item)) => Ok(Stored::Value {
+                value: item.value,
+                version: item.version,
+            }),
+            // Decrypt and decode failures; transport failures map to other variants.
+            Err(VssError::GetError { .. }) => Ok(Stored::Unreadable),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn put(&self, item: ConditionalKeyValue) -> Result<i64, ConditionalWriteError> {
+        let written = crate::block_on(self.put_conditional(vec![item]))?;
+        Ok(written[0].version)
+    }
+
+    fn seen(&self) -> &SeenDigests {
+        &self.seen
+    }
+}
+
+#[cfg(test)]
+mod tests;
