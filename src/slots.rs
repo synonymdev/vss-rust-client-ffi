@@ -92,8 +92,9 @@ fn stamp_at_least(wall: u64) -> u64 {
     }
 }
 
-/// Writes the slot at the version listed, unless it holds a copy this phone wrote later;
-/// a conflict starts over, so a delayed write finds the newer copy and steps back.
+/// Writes the slot at the version listed, unless it holds a copy stamped later but not
+/// past the clock; a conflict starts over, so a delayed write finds the newer copy and
+/// steps back. A copy stamped past the clock is written over.
 pub(crate) fn put_slot(
     store: &impl MergeStore,
     key: &str,

@@ -2654,8 +2654,9 @@ public func vssPutMerged(key: String, seenVersion: Int64, seenDigest: Data?, han
 }
 /**
  * Writes this phone's copy of `key` in its own slot, `<key>.<phone_id>`, which only this
- * phone writes. The write is conditional and steps back when the slot already holds a
- * later copy from this phone, so a delayed write never lands over a newer one. A
+ * phone writes. The write is conditional and steps back when the slot holds a copy
+ * stamped later but not past the clock, so a delayed write never lands over a newer one;
+ * a copy stamped past the clock, left by a clock that ran ahead, is written over. A
  * restore reads the newest slot with [`vss_get_newest_slot`]. Blocking, like
  * [`vss_put_merged`].
  */
