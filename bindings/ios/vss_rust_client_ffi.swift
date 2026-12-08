@@ -2839,7 +2839,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_merged() != 25182) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_slot() != 18988) {
+    if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_slot() != 47849) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_with_key_prefix() != 49391) {
