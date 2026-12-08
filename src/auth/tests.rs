@@ -135,46 +135,54 @@ fn update() -> Vec<ConditionalKeyValue> {
 #[tokio::test]
 async fn auth_timeout_rejects_before_dispatch_and_same_provider_can_retry() {
     // Both network legs can stall before headers or during a partially delivered body.
-    for hold_callback in [false, true] {
-        for hold_body in [false, true] {
-            let server = Server::new(hold_callback, hold_body).await;
-            let client = VssClient::new_with_lnurl_auth(
-                server.url.clone(),
-                "original-store".into(),
-                [42; 64],
-                format!("{}/challenge", server.url),
-                None,
-            )
-            .await
-            .unwrap();
-            let original = client.clone();
-            let attempt = tokio::spawn(async move { original.put_conditional(update()).await });
-            tokio::time::timeout(Duration::from_secs(2), server.held.notified())
+    // The default provider and the fixed key domain one share the deadline.
+    for key_domain in [None, Some("localhost".to_string())] {
+        for hold_callback in [false, true] {
+            for hold_body in [false, true] {
+                let server = Server::new(hold_callback, hold_body).await;
+                // A fixed key domain must be a name, so reach the same server as localhost.
+                let auth_url = match key_domain {
+                    Some(_) => server.url.replace("127.0.0.1", "localhost"),
+                    None => server.url.clone(),
+                };
+                let client = VssClient::new_with_lnurl_auth(
+                    server.url.clone(),
+                    "original-store".into(),
+                    [42; 64],
+                    format!("{}/challenge", auth_url),
+                    key_domain.clone(),
+                )
                 .await
                 .unwrap();
-            tokio::time::pause();
-            tokio::time::advance(AUTH_TIMEOUT + Duration::from_millis(1)).await;
-            let outcome = tokio::time::timeout(Duration::from_secs(1), attempt)
-                .await
-                .unwrap()
-                .unwrap();
-            tokio::time::resume();
-            assert!(matches!(outcome, Err(ConditionalWriteError::Rejected)));
-            assert_eq!(server.observations.lock().unwrap().writes, 0);
+                let original = client.clone();
+                let attempt = tokio::spawn(async move { original.put_conditional(update()).await });
+                tokio::time::timeout(Duration::from_secs(2), server.held.notified())
+                    .await
+                    .unwrap();
+                tokio::time::pause();
+                tokio::time::advance(AUTH_TIMEOUT + Duration::from_millis(1)).await;
+                let outcome = tokio::time::timeout(Duration::from_secs(1), attempt)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                tokio::time::resume();
+                assert!(matches!(outcome, Err(ConditionalWriteError::Rejected)));
+                assert_eq!(server.observations.lock().unwrap().writes, 0);
 
-            server.release.notify_one();
-            tokio::time::timeout(Duration::from_secs(2), server.released.notified())
-                .await
-                .unwrap();
-            assert_eq!(server.observations.lock().unwrap().writes, 0);
-            // The same client recovers and then reuses its cached JWT without another auth leg.
-            client.put_conditional(update()).await.unwrap();
-            client.put_conditional(update()).await.unwrap();
-            let state = server.observations.lock().unwrap();
-            assert_eq!(state.writes, 2);
-            assert_eq!(state.challenges, 2);
-            assert_eq!(state.signing_keys.len(), if hold_callback { 2 } else { 1 });
-            assert!(state.signing_keys.windows(2).all(|keys| keys[0] == keys[1]));
+                server.release.notify_one();
+                tokio::time::timeout(Duration::from_secs(2), server.released.notified())
+                    .await
+                    .unwrap();
+                assert_eq!(server.observations.lock().unwrap().writes, 0);
+                // The same client recovers and then reuses its cached JWT without another auth leg.
+                client.put_conditional(update()).await.unwrap();
+                client.put_conditional(update()).await.unwrap();
+                let state = server.observations.lock().unwrap();
+                assert_eq!(state.writes, 2);
+                assert_eq!(state.challenges, 2);
+                assert_eq!(state.signing_keys.len(), if hold_callback { 2 } else { 1 });
+                assert!(state.signing_keys.windows(2).all(|keys| keys[0] == keys[1]));
+            }
         }
     }
 }
