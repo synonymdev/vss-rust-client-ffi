@@ -3,7 +3,9 @@
 
 use crate::merge::{MergeStore, Stored, VssMergeError};
 use crate::{ConditionalKeyValue, ConditionalWriteError, VssClient, VssError};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8] = b"VSLOT1";
@@ -64,6 +66,20 @@ pub(crate) fn phone_id_of<'a>(key: &str, listed: &'a str) -> Option<&'a str> {
 }
 
 static LAST_STAMP_MS: AtomicU64 = AtomicU64::new(0);
+/// The latest stamp this process gave a write of each slot, which tells this run's copies
+/// from an earlier run's.
+static ISSUED_MS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+
+/// Raises the slot's latest stamp to `stamp`, where 0 only reads it, and returns it.
+pub(crate) fn issued(slot_key: &str, stamp: u64) -> u64 {
+    let mut issued = ISSUED_MS.lock().unwrap();
+    let latest = issued
+        .get_or_insert_with(HashMap::new)
+        .entry(slot_key.to_owned())
+        .or_default();
+    *latest = (*latest).max(stamp);
+    *latest
+}
 
 /// The wall clock in milliseconds, but always later than the last stamp this process
 /// gave, so two writes in one millisecond or after the clock steps back keep their order.
@@ -71,9 +87,18 @@ pub(crate) fn now_ms() -> u64 {
     let wall = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64);
+    stamp_at_least(wall)
+}
+
+/// A stamp later than `stored` and than every stamp this process gave.
+fn stamp_after(stored: u64) -> u64 {
+    stamp_at_least(stored.saturating_add(1))
+}
+
+fn stamp_at_least(wall: u64) -> u64 {
     let mut last = LAST_STAMP_MS.load(Ordering::SeqCst);
     loop {
-        let stamp = wall.max(last + 1);
+        let stamp = wall.max(last.saturating_add(1));
         match LAST_STAMP_MS.compare_exchange_weak(last, stamp, Ordering::SeqCst, Ordering::SeqCst) {
             Ok(_) => return stamp,
             Err(current) => last = current,
@@ -88,12 +113,13 @@ pub(crate) fn put_slot(
     key: &str,
     phone_id: &str,
     value: &[u8],
-    written_at_ms: u64,
+    mut written_at_ms: u64,
 ) -> Result<(), VssMergeError> {
     let slot_key = slot_key(key, phone_id).map_err(|error| VssMergeError::InvalidInput {
         reason: error.to_string(),
     })?;
-    let bytes = encode(value, written_at_ms);
+    issued(&slot_key, written_at_ms);
+    let mut bytes = encode(value, written_at_ms);
     for _ in 0..SLOT_ATTEMPTS {
         let expected_version = match store.listed_version(&slot_key)? {
             None => 0,
@@ -103,10 +129,17 @@ pub(crate) fn put_slot(
                     value: stored,
                     version,
                 } => {
-                    if decode(phone_id, &stored)
-                        .is_some_and(|slot| slot.written_at_ms > written_at_ms)
-                    {
-                        return Ok(());
+                    if let Some(slot) = decode(phone_id, &stored) {
+                        if slot.written_at_ms > written_at_ms {
+                            // A stamp past every one this run gave this slot came from an earlier run
+                            // whose clock was ahead: write after it. Otherwise this run wrote it later.
+                            if slot.written_at_ms <= issued(&slot_key, 0) {
+                                return Ok(());
+                            }
+                            // Recorded once written, so a failed write leaves no stamp behind.
+                            written_at_ms = stamp_after(slot.written_at_ms);
+                            bytes = encode(value, written_at_ms);
+                        }
                     }
                     version
                 }
@@ -120,7 +153,10 @@ pub(crate) fn put_slot(
             expected_version,
         };
         match store.put(item) {
-            Ok(_) => return Ok(()),
+            Ok(_) => {
+                issued(&slot_key, written_at_ms);
+                return Ok(());
+            }
             Err(ConditionalWriteError::Conflict) => {}
             Err(error) => return Err(error.into()),
         }

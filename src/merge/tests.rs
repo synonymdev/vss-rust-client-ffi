@@ -11,6 +11,8 @@ struct State {
     racing: Vec<Vec<u8>>,
     put_error: Option<ConditionalWriteError>,
     on_runtime: bool,
+    /// An older app's copy, written unconditionally right after the next read, at version one.
+    legacy_after_read: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -43,14 +45,18 @@ impl MergeStore for FakeStore {
         self.wait_on_runtime();
         let mut state = self.state.lock().unwrap();
         state.reads += 1;
-        Ok(match (&state.stored, state.unreadable) {
+        let read = match (&state.stored, state.unreadable) {
             (None, _) => Stored::Missing,
             (Some(_), true) => Stored::Unreadable,
             (Some((value, version)), false) => Stored::Value {
                 value: value.clone(),
                 version: *version,
             },
-        })
+        };
+        if let Some(legacy) = state.legacy_after_read.take() {
+            state.stored = Some((legacy, LEGACY_VERSION));
+        }
+        Ok(read)
     }
 
     fn put(&self, item: ConditionalKeyValue) -> Result<i64, ConditionalWriteError> {
@@ -404,16 +410,25 @@ fn a_digest_of_the_wrong_length_is_rejected() {
 
 #[test]
 fn a_delayed_slot_write_steps_back_from_a_newer_one() {
-    let store = FakeStore::with(&crate::slots::encode(b"newer", 200), 3);
-    crate::slots::put_slot(&store, "ATTEMPT", "pixel", b"older", 100).unwrap();
+    let (older, newer) = (crate::slots::now_ms(), crate::slots::now_ms());
+    // The newer write is this run's own.
+    crate::slots::issued("ATTEMPT.pixel", newer);
+    let store = FakeStore::with(&crate::slots::encode(b"newer", newer), 3);
+    crate::slots::put_slot(&store, "ATTEMPT", "pixel", b"older", older).unwrap();
     assert!(written(&store).is_empty());
 }
 
 #[test]
 fn a_slot_write_racing_a_newer_one_steps_back_after_the_conflict() {
-    let store = FakeStore::with(&crate::slots::encode(b"oldest", 50), 3);
-    store.state.lock().unwrap().racing = vec![crate::slots::encode(b"newer", 200)];
-    crate::slots::put_slot(&store, "ATTEMPT", "pixel", b"older", 100).unwrap();
+    let (oldest, older, newer) = (
+        crate::slots::now_ms(),
+        crate::slots::now_ms(),
+        crate::slots::now_ms(),
+    );
+    let store = FakeStore::with(&crate::slots::encode(b"oldest", oldest), 3);
+    store.state.lock().unwrap().racing = vec![crate::slots::encode(b"newer", newer)];
+    crate::slots::issued("ATTEMPT.pixel", newer);
+    crate::slots::put_slot(&store, "ATTEMPT", "pixel", b"older", older).unwrap();
     assert!(written(&store).is_empty());
 }
 
@@ -452,4 +467,52 @@ fn a_startup_merge_after_a_reset_merges_the_copy_at_the_seen_version() {
 fn slot_stamps_keep_their_order_within_one_millisecond() {
     let first = crate::slots::now_ms();
     assert!(crate::slots::now_ms() > first);
+}
+
+#[test]
+fn an_older_apps_write_during_the_merge_at_version_one_is_merged_too() {
+    let store = FakeStore::with(b"old", LEGACY_VERSION);
+    store.state.lock().unwrap().legacy_after_read = Some(b"legacy".to_vec());
+    let handler = Handler::default();
+    put_merged(&store, "WALLET", LEGACY_VERSION, None, &handler).unwrap();
+    assert_eq!(
+        *handler.merged.lock().unwrap(),
+        vec![b"old".to_vec(), b"legacy".to_vec()]
+    );
+    assert_eq!(written(&store), vec![(b"local+2".to_vec(), LEGACY_VERSION)]);
+}
+
+#[test]
+fn a_slot_stamped_ahead_by_an_earlier_run_is_written_after() {
+    // An earlier run's clock was ahead of every stamp this run gives.
+    let ahead = crate::slots::now_ms() + 1_000_000_000;
+    let store = FakeStore::with(&crate::slots::encode(b"before restart", ahead), 3);
+    crate::slots::put_slot(&store, "RESTART", "pixel", b"after restart", 100).unwrap();
+    let puts = written(&store);
+    assert_eq!(puts.len(), 1);
+    let slot = crate::slots::decode("pixel", &puts[0].0).unwrap();
+    assert_eq!(slot.value, b"after restart");
+    assert!(slot.written_at_ms > ahead);
+    assert!(crate::slots::now_ms() > slot.written_at_ms);
+}
+
+#[test]
+fn lifting_one_slot_past_an_earlier_run_leaves_another_slot_unaffected() {
+    let ahead = crate::slots::now_ms() + 1_000_000_000;
+    let first = FakeStore::with(&crate::slots::encode(b"a before", ahead + 10), 3);
+    crate::slots::put_slot(&first, "LIFTED", "pixel", b"a after", 100).unwrap();
+    // Another slot written by the earlier run, now behind the lifted stamps.
+    let second = FakeStore::with(&crate::slots::encode(b"b before", ahead), 3);
+    crate::slots::put_slot(&second, "UNLIFTED", "pixel", b"b after", 100).unwrap();
+    assert_eq!(written(&second).len(), 1);
+}
+
+#[test]
+fn a_failed_lifted_write_leaves_no_stamp_for_the_next_one() {
+    let ahead = crate::slots::now_ms() + 1_000_000_000;
+    let store = FakeStore::with(&crate::slots::encode(b"before restart", ahead), 3);
+    store.state.lock().unwrap().put_error = Some(ConditionalWriteError::Rejected);
+    assert!(crate::slots::put_slot(&store, "FAILED", "pixel", b"first", 100).is_err());
+    crate::slots::put_slot(&store, "FAILED", "pixel", b"second", 100).unwrap();
+    assert_eq!(written(&store).len(), 1);
 }

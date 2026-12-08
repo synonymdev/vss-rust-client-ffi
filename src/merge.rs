@@ -185,6 +185,7 @@ pub(crate) fn put_merged(
                 Stored::Unreadable => (listed, None),
             },
         };
+        let read_digest = stored.as_deref().map(digest);
         if let Some(value) = stored.filter(|value| !store.seen().contains(key, value)) {
             match handler.merge(value.clone()) {
                 Ok(()) => store.seen().mark(key, &value),
@@ -193,6 +194,12 @@ pub(crate) fn put_merged(
             }
         }
         let value = handler.build()?;
+        // An older app's unconditional write leaves the key at version one, so the write
+        // below wouldn't conflict: read again and start over if the copy changed meanwhile.
+        if expected_version == LEGACY_VERSION && stored_digest(store, key)? != read_digest {
+            version_rule = None;
+            continue;
+        }
         store.seen().mark(key, &value);
         let written = digest(&value).to_vec();
         let item = ConditionalKeyValue {
@@ -254,6 +261,13 @@ pub(crate) fn merge_stored(
         version,
         digest: stored_digest.to_vec(),
     }))
+}
+
+fn stored_digest(store: &impl MergeStore, key: &str) -> Result<Option<[u8; 32]>, VssError> {
+    Ok(match store.read(key)? {
+        Stored::Value { value, .. } => Some(digest(&value)),
+        Stored::Missing | Stored::Unreadable => None,
+    })
 }
 
 fn validate_key(key: &str) -> Result<(), VssMergeError> {
