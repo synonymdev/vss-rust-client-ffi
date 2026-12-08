@@ -2551,20 +2551,19 @@ public func vssPutMerged(key: String, seenVersion: Int64, handler: VssMergeHandl
 }
 /**
  * Writes this phone's copy of `key` in its own slot, `<key>.<phone_id>`, which only this
- * phone writes, and returns its version. A restore reads the newest slot with
- * [`vss_get_newest_slot`].
+ * phone writes. A restore reads the newest slot with [`vss_get_newest_slot`].
  */
-public func vssPutSlot(key: String, phoneId: String, value: Data)async throws  -> Int64  {
+public func vssPutSlot(key: String, phoneId: String, value: Data)async throws   {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_vss_rust_client_ffi_fn_func_vss_put_slot(FfiConverterString.lower(key),FfiConverterString.lower(phoneId),FfiConverterData.lower(value)
                 )
             },
-            pollFunc: ffi_vss_rust_client_ffi_rust_future_poll_i64,
-            completeFunc: ffi_vss_rust_client_ffi_rust_future_complete_i64,
-            freeFunc: ffi_vss_rust_client_ffi_rust_future_free_i64,
-            liftFunc: FfiConverterInt64.lift,
+            pollFunc: ffi_vss_rust_client_ffi_rust_future_poll_void,
+            completeFunc: ffi_vss_rust_client_ffi_rust_future_complete_void,
+            freeFunc: ffi_vss_rust_client_ffi_rust_future_free_void,
+            liftFunc: { $0 },
             errorHandler: FfiConverterTypeVssError_lift
         )
 }
@@ -2739,7 +2738,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_merged() != 8127) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_slot() != 42659) {
+    if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_slot() != 63762) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_with_key_prefix() != 49391) {

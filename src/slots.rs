@@ -66,12 +66,14 @@ impl VssClient {
         key: &str,
         phone_id: &str,
         value: Vec<u8>,
-    ) -> Result<i64, VssError> {
+    ) -> Result<(), VssError> {
         let slot_key = slot_key(key, phone_id)?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_millis() as u64);
-        Ok(self.store(slot_key, encode(&value, now)).await?.version)
+        // An unconditional write reports no version, so none is returned.
+        self.store(slot_key, encode(&value, now)).await?;
+        Ok(())
     }
 
     /// Key obfuscation doesn't keep prefixes, so this lists every key and filters the
