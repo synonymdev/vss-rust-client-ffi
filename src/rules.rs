@@ -70,13 +70,14 @@ const CACHE: Rule = Fields(&[
     ("sparkSentDeposits", Drop),
     ("sparkHistoryUnseededSince", Drop),
     ("ldkHistoryUnseededSince", Drop),
+    // Set once this install's own node list has filled its send hashes.
+    ("ldkSendHashesSeeded", Drop),
     ("sparkRestoredAt", Drop),
     // Deleted-activity tombstones are only ever added.
     ("deletedActivities", Union),
     ("addressSearchLastUsedReceiveIndexes", PerKey(&Max)),
     ("addressSearchLastUsedChangeIndexes", PerKey(&Max)),
     ("sparkExitNextFundingIndexes", PerKey(&Max)),
-    ("ldkSendHashesSeeded", Or),
     ("hasSeenContactsIntro", Or),
     ("hasSeenProfileIntro", Or),
     ("hasSeenNotificationsIntro", Or),
@@ -320,6 +321,20 @@ mod tests {
     }
 
     #[test]
+    fn the_send_hashes_seeded_flag_stays_with_its_phone() {
+        let local = json!({"cache": {"ldkSendHashes": ["h1"], "ldkHistoryUnseededSince": 10}});
+        let stored = json!({"cache": {
+            "ldkSendHashes": ["h1", "older"],
+            "ldkSendHashesSeeded": true,
+            "ldkHistoryUnseededSince": 99,
+        }});
+        assert_eq!(
+            merged("METADATA", local, stored),
+            json!({"cache": {"ldkSendHashes": ["h1"]}})
+        );
+    }
+
+    #[test]
     fn phone_only_fields_drop_when_this_phone_has_no_cache() {
         let stored = json!({"cache": {"balance": {"sats": 5}, "deletedActivities": ["a"]}});
         assert_eq!(
@@ -344,11 +359,11 @@ mod tests {
 
     #[test]
     fn flags_or_and_null_counts_as_missing() {
-        let local = json!({"cache": {"hasSeenShopIntro": false, "deletedActivities": null, "ldkSendHashesSeeded": false}});
+        let local = json!({"cache": {"hasSeenShopIntro": false, "deletedActivities": null}});
         let stored = json!({"cache": {"hasSeenShopIntro": true, "deletedActivities": ["a"]}});
         assert_eq!(
             merged("METADATA", local, stored),
-            json!({"cache": {"hasSeenShopIntro": true, "deletedActivities": ["a"], "ldkSendHashesSeeded": false}})
+            json!({"cache": {"hasSeenShopIntro": true, "deletedActivities": ["a"]}})
         );
         let android = json!({"cache": {"pendingSparkWithdrawal": null}});
         assert_eq!(
