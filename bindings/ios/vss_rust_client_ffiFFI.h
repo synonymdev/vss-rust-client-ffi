@@ -367,7 +367,7 @@ RustBuffer uniffi_vss_rust_client_ffi_fn_func_vss_merge_json(RustBuffer category
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_VSS_RUST_CLIENT_FFI_FN_FUNC_VSS_MERGE_STORED
 #define UNIFFI_FFIDEF_UNIFFI_VSS_RUST_CLIENT_FFI_FN_FUNC_VSS_MERGE_STORED
-RustBuffer uniffi_vss_rust_client_ffi_fn_func_vss_merge_stored(RustBuffer key, int64_t seen_version, void*_Nonnull handler, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_vss_rust_client_ffi_fn_func_vss_merge_stored(RustBuffer key, int64_t seen_version, RustBuffer seen_digest, void*_Nonnull handler, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_VSS_RUST_CLIENT_FFI_FN_FUNC_VSS_NEW_CLIENT
@@ -392,12 +392,12 @@ uint64_t uniffi_vss_rust_client_ffi_fn_func_vss_put_conditional(RustBuffer items
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_VSS_RUST_CLIENT_FFI_FN_FUNC_VSS_PUT_MERGED
 #define UNIFFI_FFIDEF_UNIFFI_VSS_RUST_CLIENT_FFI_FN_FUNC_VSS_PUT_MERGED
-int64_t uniffi_vss_rust_client_ffi_fn_func_vss_put_merged(RustBuffer key, int64_t seen_version, void*_Nonnull handler, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_vss_rust_client_ffi_fn_func_vss_put_merged(RustBuffer key, int64_t seen_version, RustBuffer seen_digest, void*_Nonnull handler, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_VSS_RUST_CLIENT_FFI_FN_FUNC_VSS_PUT_SLOT
 #define UNIFFI_FFIDEF_UNIFFI_VSS_RUST_CLIENT_FFI_FN_FUNC_VSS_PUT_SLOT
-uint64_t uniffi_vss_rust_client_ffi_fn_func_vss_put_slot(RustBuffer key, RustBuffer phone_id, RustBuffer value
+void uniffi_vss_rust_client_ffi_fn_func_vss_put_slot(RustBuffer key, RustBuffer phone_id, RustBuffer value, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_VSS_RUST_CLIENT_FFI_FN_FUNC_VSS_PUT_WITH_KEY_PREFIX
