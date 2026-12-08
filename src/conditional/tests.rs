@@ -564,9 +564,10 @@ async fn a_restore_reads_the_slot_written_last_and_skips_unreadable_ones() {
         crate::slots::now_ms(),
     );
     put_slot(server.client("slots").await, "pixel", b"older", older).await;
-    put_slot(server.client("slots").await, "iphone", b"newer", newer).await;
+    let iphone = server.client("slots").await;
+    put_slot(iphone.clone(), "iphone", b"newer", newer).await;
     // A delayed write from the iPhone lands after its newer one and steps back.
-    put_slot(server.client("slots").await, "iphone", b"stale", stale).await;
+    put_slot(iphone, "iphone", b"stale", stale).await;
     client
         .store("ATTEMPT.raw".into(), b"no envelope".to_vec())
         .await

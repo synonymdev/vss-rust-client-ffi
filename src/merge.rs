@@ -157,6 +157,7 @@ pub(crate) trait MergeStore {
     fn read(&self, key: &str) -> Result<Stored, VssError>;
     fn put(&self, item: ConditionalKeyValue) -> Result<i64, ConditionalWriteError>;
     fn seen(&self) -> &SeenDigests;
+    fn stamps(&self) -> &crate::slots::SlotStamps;
 }
 
 pub(crate) fn put_merged(
@@ -322,6 +323,10 @@ impl MergeStore for VssClient {
 
     fn seen(&self) -> &SeenDigests {
         &self.seen
+    }
+
+    fn stamps(&self) -> &crate::slots::SlotStamps {
+        &self.stamps
     }
 }
 

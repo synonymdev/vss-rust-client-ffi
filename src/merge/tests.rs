@@ -19,6 +19,7 @@ struct State {
 struct FakeStore {
     state: Mutex<State>,
     seen: SeenDigests,
+    stamps: crate::slots::SlotStamps,
 }
 
 impl FakeStore {
@@ -83,6 +84,10 @@ impl MergeStore for FakeStore {
 
     fn seen(&self) -> &SeenDigests {
         &self.seen
+    }
+
+    fn stamps(&self) -> &crate::slots::SlotStamps {
+        &self.stamps
     }
 }
 
@@ -412,8 +417,8 @@ fn a_digest_of_the_wrong_length_is_rejected() {
 fn a_delayed_slot_write_steps_back_from_a_newer_one() {
     let (older, newer) = (crate::slots::now_ms(), crate::slots::now_ms());
     // The newer write is this run's own.
-    crate::slots::issued("ATTEMPT.pixel", newer);
     let store = FakeStore::with(&crate::slots::encode(b"newer", newer), 3);
+    store.stamps.issue("ATTEMPT.pixel", newer);
     crate::slots::put_slot(&store, "ATTEMPT", "pixel", b"older", older).unwrap();
     assert!(written(&store).is_empty());
 }
@@ -427,7 +432,7 @@ fn a_slot_write_racing_a_newer_one_steps_back_after_the_conflict() {
     );
     let store = FakeStore::with(&crate::slots::encode(b"oldest", oldest), 3);
     store.state.lock().unwrap().racing = vec![crate::slots::encode(b"newer", newer)];
-    crate::slots::issued("ATTEMPT.pixel", newer);
+    store.stamps.issue("ATTEMPT.pixel", newer);
     crate::slots::put_slot(&store, "ATTEMPT", "pixel", b"older", older).unwrap();
     assert!(written(&store).is_empty());
 }
@@ -483,36 +488,87 @@ fn an_older_apps_write_during_the_merge_at_version_one_is_merged_too() {
 }
 
 #[test]
-fn a_slot_stamped_ahead_by_an_earlier_run_is_written_after() {
+fn a_slot_stamped_ahead_by_an_earlier_run_is_written_over_at_its_own_stamp() {
     // An earlier run's clock was ahead of every stamp this run gives.
-    let ahead = crate::slots::now_ms() + 1_000_000_000;
+    let now = crate::slots::now_ms();
+    let ahead = now + 1_000_000_000;
     let store = FakeStore::with(&crate::slots::encode(b"before restart", ahead), 3);
-    crate::slots::put_slot(&store, "RESTART", "pixel", b"after restart", 100).unwrap();
+    crate::slots::put_slot(&store, "RESTART", "pixel", b"after restart", now).unwrap();
     let puts = written(&store);
     assert_eq!(puts.len(), 1);
     let slot = crate::slots::decode("pixel", &puts[0].0).unwrap();
     assert_eq!(slot.value, b"after restart");
-    assert!(slot.written_at_ms > ahead);
-    assert!(crate::slots::now_ms() > slot.written_at_ms);
+    assert_eq!(slot.written_at_ms, now);
+    assert!(
+        crate::slots::now_ms() < ahead,
+        "the clock stays on the wall clock"
+    );
 }
 
 #[test]
-fn lifting_one_slot_past_an_earlier_run_leaves_another_slot_unaffected() {
-    let ahead = crate::slots::now_ms() + 1_000_000_000;
-    let first = FakeStore::with(&crate::slots::encode(b"a before", ahead + 10), 3);
-    crate::slots::put_slot(&first, "LIFTED", "pixel", b"a after", 100).unwrap();
-    // Another slot written by the earlier run, now behind the lifted stamps.
-    let second = FakeStore::with(&crate::slots::encode(b"b before", ahead), 3);
-    crate::slots::put_slot(&second, "UNLIFTED", "pixel", b"b after", 100).unwrap();
-    assert_eq!(written(&second).len(), 1);
+fn a_delayed_write_after_a_restart_still_steps_back() {
+    let (older, newer) = (crate::slots::now_ms(), crate::slots::now_ms());
+    let store = FakeStore::with(
+        &crate::slots::encode(b"before restart", newer + 1_000_000_000),
+        3,
+    );
+    crate::slots::put_slot(&store, "DELAYED", "pixel", b"newer", newer).unwrap();
+    crate::slots::put_slot(&store, "DELAYED", "pixel", b"older", older).unwrap();
+    assert_eq!(written(&store).len(), 1);
 }
 
 #[test]
-fn a_failed_lifted_write_leaves_no_stamp_for_the_next_one() {
-    let ahead = crate::slots::now_ms() + 1_000_000_000;
-    let store = FakeStore::with(&crate::slots::encode(b"before restart", ahead), 3);
+fn a_newer_write_racing_an_older_one_after_a_restart_lands() {
+    let (older, newer) = (crate::slots::now_ms(), crate::slots::now_ms());
+    let store = FakeStore::with(
+        &crate::slots::encode(b"before restart", newer + 1_000_000_000),
+        3,
+    );
+    // The older write has started and lands while the newer one runs.
+    store.stamps.issue("RACE.pixel", older);
+    store.state.lock().unwrap().racing = vec![crate::slots::encode(b"older", older)];
+    crate::slots::put_slot(&store, "RACE", "pixel", b"newer", newer).unwrap();
+    let puts = written(&store);
+    assert_eq!(puts.len(), 1);
+    assert_eq!(
+        crate::slots::decode("pixel", &puts[0].0).unwrap().value,
+        b"newer"
+    );
+}
+
+#[test]
+fn an_older_write_racing_a_newer_one_after_a_restart_steps_back() {
+    let (older, newer) = (crate::slots::now_ms(), crate::slots::now_ms());
+    let store = FakeStore::with(
+        &crate::slots::encode(b"before restart", newer + 1_000_000_000),
+        3,
+    );
+    // The newer write has started and lands while the older one runs.
+    store.stamps.issue("RACE2.pixel", newer);
+    store.state.lock().unwrap().racing = vec![crate::slots::encode(b"newer", newer)];
+    crate::slots::put_slot(&store, "RACE2", "pixel", b"older", older).unwrap();
+    assert!(written(&store).is_empty());
+}
+
+#[test]
+fn another_clients_stamps_never_stop_a_write() {
+    let (older, newer) = (crate::slots::now_ms(), crate::slots::now_ms());
+    let other = FakeStore::default();
+    other.stamps.issue("CLIENTS.pixel", newer);
+    let store = FakeStore::with(&crate::slots::encode(b"other client", newer), 3);
+    crate::slots::put_slot(&store, "CLIENTS", "pixel", b"this client", older).unwrap();
+    assert_eq!(written(&store).len(), 1);
+}
+
+#[test]
+fn a_failed_write_leaves_nothing_that_stops_the_next_one() {
+    let (first, second) = (crate::slots::now_ms(), crate::slots::now_ms());
+    let store = FakeStore::with(
+        &crate::slots::encode(b"before restart", second + 1_000_000_000),
+        3,
+    );
     store.state.lock().unwrap().put_error = Some(ConditionalWriteError::Rejected);
-    assert!(crate::slots::put_slot(&store, "FAILED", "pixel", b"first", 100).is_err());
-    crate::slots::put_slot(&store, "FAILED", "pixel", b"second", 100).unwrap();
+    assert!(crate::slots::put_slot(&store, "FAILED", "pixel", b"first", first).is_err());
+    crate::slots::put_slot(&store, "FAILED", "pixel", b"second", second).unwrap();
     assert_eq!(written(&store).len(), 1);
 }
