@@ -143,6 +143,7 @@ async fn auth_timeout_rejects_before_dispatch_and_same_provider_can_retry() {
                 "original-store".into(),
                 [42; 64],
                 format!("{}/challenge", server.url),
+                None,
             )
             .await
             .unwrap();

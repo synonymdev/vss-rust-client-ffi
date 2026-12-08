@@ -1,10 +1,10 @@
 use async_trait::async_trait;
-use std::{collections::HashMap, time::Duration};
-use vss_client_ng::headers::{LnurlAuthToJwtProvider, VssHeaderProvider, VssHeaderProviderError};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use vss_client_ng::headers::{VssHeaderProvider, VssHeaderProviderError};
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(crate) struct AuthHeaderProvider(pub(crate) LnurlAuthToJwtProvider);
+pub(crate) struct AuthHeaderProvider(pub(crate) Arc<dyn VssHeaderProvider>);
 
 #[async_trait]
 impl VssHeaderProvider for AuthHeaderProvider {
