@@ -123,7 +123,12 @@ fn written(store: &FakeStore) -> Vec<(Vec<u8>, i64)> {
 fn a_first_write_creates_the_key() {
     let store = FakeStore::default();
     let handler = Handler::default();
-    assert_eq!(put_merged(&store, "WALLET", 0, &handler).unwrap(), 1);
+    assert_eq!(
+        put_merged(&store, "WALLET", 0, None, &handler)
+            .unwrap()
+            .version,
+        1
+    );
     assert_eq!(written(&store), vec![(b"local+0".to_vec(), 0)]);
 }
 
@@ -131,7 +136,12 @@ fn a_first_write_creates_the_key() {
 fn a_copy_at_the_seen_version_is_written_over_without_downloading_it() {
     let store = FakeStore::with(b"mine", 4);
     let handler = Handler::default();
-    assert_eq!(put_merged(&store, "WALLET", 4, &handler).unwrap(), 5);
+    assert_eq!(
+        put_merged(&store, "WALLET", 4, None, &handler)
+            .unwrap()
+            .version,
+        5
+    );
     assert_eq!(store.state.lock().unwrap().reads, 0);
     assert_eq!(written(&store), vec![(b"local+0".to_vec(), 4)]);
 }
@@ -140,7 +150,12 @@ fn a_copy_at_the_seen_version_is_written_over_without_downloading_it() {
 fn another_phones_copy_is_merged_before_the_write() {
     let store = FakeStore::with(b"theirs", 7);
     let handler = Handler::default();
-    assert_eq!(put_merged(&store, "WALLET", 4, &handler).unwrap(), 8);
+    assert_eq!(
+        put_merged(&store, "WALLET", 4, None, &handler)
+            .unwrap()
+            .version,
+        8
+    );
     assert_eq!(*handler.merged.lock().unwrap(), vec![b"theirs".to_vec()]);
     assert_eq!(written(&store), vec![(b"local+1".to_vec(), 7)]);
 }
@@ -149,7 +164,7 @@ fn another_phones_copy_is_merged_before_the_write() {
 fn version_one_is_always_merged_since_older_apps_reset_to_it() {
     let store = FakeStore::with(b"legacy", LEGACY_VERSION);
     let handler = Handler::default();
-    put_merged(&store, "WALLET", LEGACY_VERSION, &handler).unwrap();
+    put_merged(&store, "WALLET", LEGACY_VERSION, None, &handler).unwrap();
     assert_eq!(*handler.merged.lock().unwrap(), vec![b"legacy".to_vec()]);
 }
 
@@ -157,9 +172,9 @@ fn version_one_is_always_merged_since_older_apps_reset_to_it() {
 fn this_phones_own_copy_is_never_merged_back() {
     let store = FakeStore::default();
     let handler = Handler::default();
-    put_merged(&store, "WALLET", 0, &handler).unwrap();
+    put_merged(&store, "WALLET", 0, None, &handler).unwrap();
     // The saved version was lost, so the copy looks new, but its digest is known.
-    put_merged(&store, "WALLET", 0, &handler).unwrap();
+    put_merged(&store, "WALLET", 0, None, &handler).unwrap();
     assert!(handler.merged.lock().unwrap().is_empty());
 }
 
@@ -168,7 +183,12 @@ fn a_conflict_merges_the_racing_copy_and_retries() {
     let store = FakeStore::with(b"old", 2);
     store.state.lock().unwrap().racing = vec![b"racing".to_vec()];
     let handler = Handler::default();
-    assert_eq!(put_merged(&store, "WALLET", 2, &handler).unwrap(), 4);
+    assert_eq!(
+        put_merged(&store, "WALLET", 2, None, &handler)
+            .unwrap()
+            .version,
+        4
+    );
     assert_eq!(*handler.merged.lock().unwrap(), vec![b"racing".to_vec()]);
     assert_eq!(written(&store), vec![(b"local+1".to_vec(), 3)]);
 }
@@ -178,7 +198,7 @@ fn endless_conflicts_give_up_after_five_attempts() {
     let store = FakeStore::with(b"old", 2);
     store.state.lock().unwrap().racing = (0..5).map(|i| vec![i]).collect();
     let handler = Handler::default();
-    let result = put_merged(&store, "WALLET", 2, &handler);
+    let result = put_merged(&store, "WALLET", 2, None, &handler);
     assert!(matches!(result, Err(VssMergeError::Conflict)));
     assert!(written(&store).is_empty());
 }
@@ -188,7 +208,12 @@ fn an_unreadable_copy_is_written_over_at_the_listed_version() {
     let store = FakeStore::with(b"garbled", 6);
     store.state.lock().unwrap().unreadable = true;
     let handler = Handler::default();
-    assert_eq!(put_merged(&store, "WALLET", 2, &handler).unwrap(), 7);
+    assert_eq!(
+        put_merged(&store, "WALLET", 2, None, &handler)
+            .unwrap()
+            .version,
+        7
+    );
     assert!(handler.merged.lock().unwrap().is_empty());
     assert_eq!(written(&store), vec![(b"local+0".to_vec(), 6)]);
 }
@@ -202,7 +227,12 @@ fn a_copy_the_handler_cannot_decode_is_written_over() {
         }),
         ..Default::default()
     };
-    assert_eq!(put_merged(&store, "WALLET", 2, &handler).unwrap(), 7);
+    assert_eq!(
+        put_merged(&store, "WALLET", 2, None, &handler)
+            .unwrap()
+            .version,
+        7
+    );
     assert!(!store.seen.contains("WALLET", b"newer format"));
 }
 
@@ -215,7 +245,7 @@ fn a_failed_merge_writes_nothing_and_keeps_the_copy_unseen() {
         }),
         ..Default::default()
     };
-    let result = put_merged(&store, "METADATA", 2, &handler);
+    let result = put_merged(&store, "METADATA", 2, None, &handler);
     assert!(matches!(result, Err(VssMergeError::Handler { .. })));
     assert!(written(&store).is_empty());
     assert!(!store.seen.contains("METADATA", b"theirs"));
@@ -226,7 +256,7 @@ fn an_unknown_outcome_is_returned_and_not_retried() {
     let store = FakeStore::with(b"theirs", 6);
     store.state.lock().unwrap().put_error = Some(ConditionalWriteError::OutcomeUnknown);
     let handler = Handler::default();
-    let result = put_merged(&store, "WALLET", 2, &handler);
+    let result = put_merged(&store, "WALLET", 2, None, &handler);
     assert!(matches!(result, Err(VssMergeError::OutcomeUnknown)));
     assert!(written(&store).is_empty());
 }
@@ -241,7 +271,7 @@ fn the_handler_can_use_the_runtime_from_another_thread_mid_merge() {
     };
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        done.send(put_merged(&store, "METADATA", 2, &handler).map(|_| ()))
+        done.send(put_merged(&store, "METADATA", 2, None, &handler).map(|_| ()))
             .unwrap()
     });
     let result = finished.recv_timeout(Duration::from_secs(10));
@@ -256,7 +286,9 @@ fn a_startup_merge_reads_a_new_copy_and_returns_its_version() {
     let store = FakeStore::with(b"theirs", 6);
     let handler = Handler::default();
     assert_eq!(
-        merge_stored(&store, "METADATA", 2, &handler).unwrap(),
+        merge_stored(&store, "METADATA", 2, None, &handler)
+            .unwrap()
+            .map(|m| m.version),
         Some(6)
     );
     assert_eq!(*handler.merged.lock().unwrap(), vec![b"theirs".to_vec()]);
@@ -267,10 +299,15 @@ fn a_startup_merge_reads_a_new_copy_and_returns_its_version() {
 fn a_startup_merge_skips_a_copy_it_holds() {
     let store = FakeStore::with(b"theirs", 6);
     let handler = Handler::default();
-    assert_eq!(merge_stored(&store, "METADATA", 6, &handler).unwrap(), None);
+    assert_eq!(
+        merge_stored(&store, "METADATA", 6, None, &handler).unwrap(),
+        None
+    );
     store.seen.mark("METADATA", b"theirs");
     assert_eq!(
-        merge_stored(&store, "METADATA", 2, &handler).unwrap(),
+        merge_stored(&store, "METADATA", 2, None, &handler)
+            .unwrap()
+            .map(|m| m.version),
         Some(6)
     );
     assert!(handler.merged.lock().unwrap().is_empty());
@@ -283,7 +320,12 @@ fn after_a_conflict_a_copy_at_the_seen_version_is_still_merged() {
     let store = FakeStore::with(b"legacy", LEGACY_VERSION);
     store.state.lock().unwrap().racing = vec![b"racing".to_vec()];
     let handler = Handler::default();
-    assert_eq!(put_merged(&store, "WALLET", 2, &handler).unwrap(), 3);
+    assert_eq!(
+        put_merged(&store, "WALLET", 2, None, &handler)
+            .unwrap()
+            .version,
+        3
+    );
     assert_eq!(
         *handler.merged.lock().unwrap(),
         vec![b"legacy".to_vec(), b"racing".to_vec()]
@@ -325,4 +367,89 @@ fn transport_failures_are_unavailable_and_auth_failures_are_not() {
             VssMergeError::Read { .. }
         ));
     }
+}
+
+#[test]
+fn a_copy_back_at_the_seen_version_after_a_reset_is_merged() {
+    // An older app reset the key to one, then another phone wrote it back up to four.
+    let store = FakeStore::with(b"theirs", 4);
+    let handler = Handler::default();
+    let mine = digest(b"mine");
+    put_merged(&store, "WALLET", 4, Some(&mine), &handler).unwrap();
+    assert_eq!(*handler.merged.lock().unwrap(), vec![b"theirs".to_vec()]);
+}
+
+#[test]
+fn the_saved_digest_keeps_this_phones_copy_unmerged_after_a_restart() {
+    let store = FakeStore::with(b"mine", 4);
+    let handler = Handler::default();
+    let mine = digest(b"mine");
+    let written = put_merged(&store, "WALLET", 4, Some(&mine), &handler).unwrap();
+    assert!(handler.merged.lock().unwrap().is_empty());
+    assert_eq!(written.digest, digest(b"local+0").to_vec());
+    let restarted = FakeStore::with(b"local+0", 5);
+    assert_eq!(
+        merge_stored(&restarted, "WALLET", 5, Some(&written.digest), &handler).unwrap(),
+        None
+    );
+    assert!(handler.merged.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_digest_of_the_wrong_length_is_rejected() {
+    let store = FakeStore::default();
+    let result = put_merged(&store, "WALLET", 0, Some(b"short"), &Handler::default());
+    assert!(matches!(result, Err(VssMergeError::InvalidInput { .. })));
+}
+
+#[test]
+fn a_delayed_slot_write_steps_back_from_a_newer_one() {
+    let store = FakeStore::with(&crate::slots::encode(b"newer", 200), 3);
+    crate::slots::put_slot(&store, "ATTEMPT", "pixel", b"older", 100).unwrap();
+    assert!(written(&store).is_empty());
+}
+
+#[test]
+fn a_slot_write_racing_a_newer_one_steps_back_after_the_conflict() {
+    let store = FakeStore::with(&crate::slots::encode(b"oldest", 50), 3);
+    store.state.lock().unwrap().racing = vec![crate::slots::encode(b"newer", 200)];
+    crate::slots::put_slot(&store, "ATTEMPT", "pixel", b"older", 100).unwrap();
+    assert!(written(&store).is_empty());
+}
+
+#[test]
+fn a_slot_write_lands_over_an_older_copy_at_its_version() {
+    let store = FakeStore::with(&crate::slots::encode(b"older", 100), 3);
+    crate::slots::put_slot(&store, "ATTEMPT", "pixel", b"newer", 200).unwrap();
+    assert_eq!(
+        written(&store),
+        vec![(crate::slots::encode(b"newer", 200), 3)]
+    );
+}
+
+#[test]
+fn a_startup_merge_hands_back_the_digest_the_app_has_not_saved() {
+    let store = FakeStore::with(b"mine", 4);
+    store.seen.mark("WALLET", b"mine");
+    let handler = Handler::default();
+    let merged = merge_stored(&store, "WALLET", 4, None, &handler).unwrap();
+    assert_eq!(merged, None, "no digest saved: the version rule decides");
+    let held = merge_stored(&store, "WALLET", 4, Some(&digest(b"other")), &handler).unwrap();
+    assert_eq!(held.map(|m| m.digest), Some(digest(b"mine").to_vec()));
+    assert!(handler.merged.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_startup_merge_after_a_reset_merges_the_copy_at_the_seen_version() {
+    let store = FakeStore::with(b"theirs", 4);
+    let handler = Handler::default();
+    let merged = merge_stored(&store, "WALLET", 4, Some(&digest(b"mine")), &handler).unwrap();
+    assert_eq!(*handler.merged.lock().unwrap(), vec![b"theirs".to_vec()]);
+    assert_eq!(merged.map(|m| m.digest), Some(digest(b"theirs").to_vec()));
+}
+
+#[test]
+fn slot_stamps_keep_their_order_within_one_millisecond() {
+    let first = crate::slots::now_ms();
+    assert!(crate::slots::now_ms() > first);
 }

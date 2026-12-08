@@ -15,7 +15,7 @@ pub use errors::*;
 pub use implementation::{derive_vss_store_id, VssClient};
 pub use ldk_client::LdkVssClient;
 pub use merge::{
-    is_new_version, VssMergeError, VssMergeHandler, VssMergeHandlerError, LEGACY_VERSION,
+    is_new_version, VssMergeError, VssMergeHandler, VssMergeHandlerError, VssMerged, LEGACY_VERSION,
 };
 pub use rules::vss_merge_json;
 pub use slots::VssSlot;
@@ -338,11 +338,13 @@ pub async fn vss_put_conditional(
 /// written version. Pass the version the last merge or write returned as `seen_version`
 /// (zero when none); save the returned one for the next call.
 ///
-/// Lists the stored version first and downloads only a copy that may be new: any other
-/// version than `seen_version`, and always version one, which older apps write. The
-/// handler merges it, then builds the value, written conditionally at the version read.
-/// A conflict starts over, up to five times. A stored copy that doesn't decrypt or
-/// decode, or that the handler reports `Undecodable`, is written over.
+/// Reads the stored copy and hands it to the handler unless this phone holds it: its
+/// digest is `seen_digest`, or one this client wrote or merged since it started. The
+/// handler then builds the value, written conditionally at the version read. A conflict
+/// starts over, up to five times. A stored copy that doesn't decrypt or decode, or that
+/// the handler reports `Undecodable`, is written over. Save the returned version and
+/// digest and pass them on the next call. Without a saved digest, as on the first write
+/// after an upgrade, a copy at `seen_version` other than version one isn't downloaded.
 ///
 /// Blocking: call it off the main thread. The handler runs with no runtime held, so it
 /// may call this client, from any thread.
@@ -350,27 +352,42 @@ pub async fn vss_put_conditional(
 pub fn vss_put_merged(
     key: String,
     seen_version: i64,
+    seen_digest: Option<Vec<u8>>,
     handler: Arc<dyn VssMergeHandler>,
-) -> Result<i64, VssMergeError> {
+) -> Result<VssMerged, VssMergeError> {
     let client = try_get_client().map_err(|_| VssMergeError::ClientNotInitialized)?;
-    merge::put_merged(&client, &key, seen_version, handler.as_ref())
+    merge::put_merged(
+        &client,
+        &key,
+        seen_version,
+        seen_digest.as_deref(),
+        handler.as_ref(),
+    )
 }
 
-/// Merges a stored copy of `key` this phone hasn't seen, without writing. Returns the
-/// stored version to save as the next `seen_version`, or `None` when nothing new is
-/// stored. Blocking, like [`vss_put_merged`].
+/// Merges a stored copy of `key` this phone doesn't hold, without writing. Returns the
+/// stored copy's version and digest to save for the next call, or `None` when nothing
+/// new is stored. Blocking, like [`vss_put_merged`].
 #[uniffi::export]
 pub fn vss_merge_stored(
     key: String,
     seen_version: i64,
+    seen_digest: Option<Vec<u8>>,
     handler: Arc<dyn VssMergeHandler>,
-) -> Result<Option<i64>, VssMergeError> {
+) -> Result<Option<VssMerged>, VssMergeError> {
     let client = try_get_client().map_err(|_| VssMergeError::ClientNotInitialized)?;
-    merge::merge_stored(&client, &key, seen_version, handler.as_ref())
+    merge::merge_stored(
+        &client,
+        &key,
+        seen_version,
+        seen_digest.as_deref(),
+        handler.as_ref(),
+    )
 }
 
 /// Records `value` as a copy of `key` this phone holds, such as one it restored, so
-/// later merges skip it. A new client starts with none.
+/// later merges skip it. A new client starts with none: to keep a restored copy known
+/// after a restart, save its SHA-256 as the next `seen_digest`.
 #[uniffi::export]
 pub fn vss_mark_seen(key: String, value: Vec<u8>) -> Result<(), VssError> {
     try_get_client()?.seen.mark(&key, &value);
@@ -378,13 +395,14 @@ pub fn vss_mark_seen(key: String, value: Vec<u8>) -> Result<(), VssError> {
 }
 
 /// Writes this phone's copy of `key` in its own slot, `<key>.<phone_id>`, which only this
-/// phone writes. A restore reads the newest slot with [`vss_get_newest_slot`].
+/// phone writes. The write is conditional and steps back when the slot already holds a
+/// later copy from this phone, so a delayed write never lands over a newer one. A
+/// restore reads the newest slot with [`vss_get_newest_slot`]. Blocking, like
+/// [`vss_put_merged`].
 #[uniffi::export]
-pub async fn vss_put_slot(key: String, phone_id: String, value: Vec<u8>) -> Result<(), VssError> {
-    execute_async!(async move {
-        let client = try_get_client()?;
-        client.put_slot(&key, &phone_id, value).await
-    })
+pub fn vss_put_slot(key: String, phone_id: String, value: Vec<u8>) -> Result<(), VssMergeError> {
+    let client = try_get_client().map_err(|_| VssMergeError::ClientNotInitialized)?;
+    slots::put_slot(&client, &key, &phone_id, &value, slots::now_ms())
 }
 
 /// Reads the slot of `key` written last, by the writing phone's clock, or `None`.

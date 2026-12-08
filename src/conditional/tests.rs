@@ -488,11 +488,11 @@ impl crate::VssMergeHandler for Recorder {
 async fn put_merged(
     client: VssClient,
     seen_version: i64,
-) -> (Result<i64, crate::VssMergeError>, Vec<Vec<u8>>) {
+) -> (Result<crate::VssMerged, crate::VssMergeError>, Vec<Vec<u8>>) {
     tokio::task::spawn_blocking(move || {
         std::thread::spawn(move || {
             let handler = Recorder(Default::default());
-            let result = crate::merge::put_merged(&client, "WALLET", seen_version, &handler);
+            let result = crate::merge::put_merged(&client, "WALLET", seen_version, None, &handler);
             (result, handler.0.into_inner().unwrap())
         })
         .join()
@@ -515,7 +515,7 @@ async fn a_merge_reads_the_other_phones_copy_through_the_obfuscated_key_and_writ
 
     let (result, merged) = put_merged(server.client("merge").await, 0).await;
 
-    assert_eq!(result.unwrap(), 2);
+    assert_eq!(result.unwrap().version, 2);
     assert_eq!(merged, vec![b"theirs".to_vec()]);
     let stored = other_phone.get("WALLET".into()).await.unwrap().unwrap();
     assert_eq!((stored.value, stored.version), (b"merged".to_vec(), 2));
@@ -537,23 +537,31 @@ async fn a_copy_that_does_not_decrypt_is_written_over_at_its_listed_version() {
 
     let (result, merged) = put_merged(client, 0).await;
 
-    assert_eq!(result.unwrap(), 4);
+    assert_eq!(result.unwrap().version, 4);
     assert!(merged.is_empty());
+}
+
+/// Writes a slot the way the apps call it: on a thread with no runtime.
+async fn put_slot(client: VssClient, phone_id: &'static str, value: &'static [u8], at: u64) {
+    tokio::task::spawn_blocking(move || {
+        std::thread::spawn(move || {
+            crate::slots::put_slot(&client, "ATTEMPT", phone_id, value, at).unwrap()
+        })
+        .join()
+        .unwrap()
+    })
+    .await
+    .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_reads_the_slot_written_last_and_skips_unreadable_ones() {
     let server = Server::new().await;
     let client = server.client("slots").await;
-    client
-        .put_slot("ATTEMPT", "pixel", b"older".to_vec())
-        .await
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(5)).await;
-    client
-        .put_slot("ATTEMPT", "iphone", b"newer".to_vec())
-        .await
-        .unwrap();
+    put_slot(server.client("slots").await, "pixel", b"older", 100).await;
+    put_slot(server.client("slots").await, "iphone", b"newer", 200).await;
+    // A delayed write from the iPhone lands after its newer one and steps back.
+    put_slot(server.client("slots").await, "iphone", b"stale", 150).await;
     client
         .store("ATTEMPT.raw".into(), b"no envelope".to_vec())
         .await

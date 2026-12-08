@@ -1,11 +1,14 @@
 //! Per-phone slots for state that can't merge: each phone writes `<key>.<phone id>`, and
 //! a restore takes the slot written last.
 
-use crate::{VssClient, VssError};
+use crate::merge::{MergeStore, Stored, VssMergeError};
+use crate::{ConditionalKeyValue, ConditionalWriteError, VssClient, VssError};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8] = b"VSLOT1";
 const HEADER_LENGTH: usize = 6 + 8;
+const SLOT_ATTEMPTS: usize = 5;
 
 /// One phone's slot of a key.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -60,22 +63,72 @@ pub(crate) fn phone_id_of<'a>(key: &str, listed: &'a str) -> Option<&'a str> {
         .filter(|id| !id.is_empty() && !id.contains('.'))
 }
 
-impl VssClient {
-    pub(crate) async fn put_slot(
-        &self,
-        key: &str,
-        phone_id: &str,
-        value: Vec<u8>,
-    ) -> Result<(), VssError> {
-        let slot_key = slot_key(key, phone_id)?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_millis() as u64);
-        // An unconditional write reports no version, so none is returned.
-        self.store(slot_key, encode(&value, now)).await?;
-        Ok(())
-    }
+static LAST_STAMP_MS: AtomicU64 = AtomicU64::new(0);
 
+/// The wall clock in milliseconds, but always later than the last stamp this process
+/// gave, so two writes in one millisecond or after the clock steps back keep their order.
+pub(crate) fn now_ms() -> u64 {
+    let wall = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64);
+    let mut last = LAST_STAMP_MS.load(Ordering::SeqCst);
+    loop {
+        let stamp = wall.max(last + 1);
+        match LAST_STAMP_MS.compare_exchange_weak(last, stamp, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return stamp,
+            Err(current) => last = current,
+        }
+    }
+}
+
+/// Writes the slot at the version listed, unless it holds a copy this phone wrote later;
+/// a conflict starts over, so a delayed write finds the newer copy and steps back.
+pub(crate) fn put_slot(
+    store: &impl MergeStore,
+    key: &str,
+    phone_id: &str,
+    value: &[u8],
+    written_at_ms: u64,
+) -> Result<(), VssMergeError> {
+    let slot_key = slot_key(key, phone_id).map_err(|error| VssMergeError::InvalidInput {
+        reason: error.to_string(),
+    })?;
+    let bytes = encode(value, written_at_ms);
+    for _ in 0..SLOT_ATTEMPTS {
+        let expected_version = match store.listed_version(&slot_key)? {
+            None => 0,
+            Some(listed) => match store.read(&slot_key)? {
+                Stored::Missing => 0,
+                Stored::Value {
+                    value: stored,
+                    version,
+                } => {
+                    if decode(phone_id, &stored)
+                        .is_some_and(|slot| slot.written_at_ms > written_at_ms)
+                    {
+                        return Ok(());
+                    }
+                    version
+                }
+                // Written over at the version listed before the read.
+                Stored::Unreadable => listed,
+            },
+        };
+        let item = ConditionalKeyValue {
+            key: slot_key.clone(),
+            value: bytes.clone(),
+            expected_version,
+        };
+        match store.put(item) {
+            Ok(_) => return Ok(()),
+            Err(ConditionalWriteError::Conflict) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(VssMergeError::Conflict)
+}
+
+impl VssClient {
     /// Key obfuscation doesn't keep prefixes, so this lists every key and filters the
     /// deobfuscated ones.
     pub(crate) async fn newest_slot(&self, key: &str) -> Result<Option<VssSlot>, VssError> {
