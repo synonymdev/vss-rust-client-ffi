@@ -13,13 +13,15 @@ struct State {
     on_runtime: bool,
     /// An older app's copy, written unconditionally right after the next read, at version one.
     legacy_after_read: Option<Vec<u8>>,
+    /// Another copy at the version read, written right after the next read: an older app's
+    /// reset followed by another phone's write.
+    replaced_after_read: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
 struct FakeStore {
     state: Mutex<State>,
     seen: SeenDigests,
-    stamps: crate::slots::SlotStamps,
 }
 
 impl FakeStore {
@@ -57,6 +59,11 @@ impl MergeStore for FakeStore {
         if let Some(legacy) = state.legacy_after_read.take() {
             state.stored = Some((legacy, LEGACY_VERSION));
         }
+        if let Some(replaced) = state.replaced_after_read.take() {
+            let version = state.stored.as_ref().map_or(0, |(_, v)| *v);
+            state.stored = Some((replaced, version));
+            state.unreadable = false;
+        }
         Ok(read)
     }
 
@@ -84,10 +91,6 @@ impl MergeStore for FakeStore {
 
     fn seen(&self) -> &SeenDigests {
         &self.seen
-    }
-
-    fn stamps(&self) -> &crate::slots::SlotStamps {
-        &self.stamps
     }
 }
 
@@ -418,7 +421,6 @@ fn a_delayed_slot_write_steps_back_from_a_newer_one() {
     let (older, newer) = (crate::slots::now_ms(), crate::slots::now_ms());
     // The newer write is this run's own.
     let store = FakeStore::with(&crate::slots::encode(b"newer", newer), 3);
-    store.stamps.issue("ATTEMPT.pixel", newer);
     crate::slots::put_slot(&store, "ATTEMPT", "pixel", b"older", older).unwrap();
     assert!(written(&store).is_empty());
 }
@@ -432,7 +434,6 @@ fn a_slot_write_racing_a_newer_one_steps_back_after_the_conflict() {
     );
     let store = FakeStore::with(&crate::slots::encode(b"oldest", oldest), 3);
     store.state.lock().unwrap().racing = vec![crate::slots::encode(b"newer", newer)];
-    store.stamps.issue("ATTEMPT.pixel", newer);
     crate::slots::put_slot(&store, "ATTEMPT", "pixel", b"older", older).unwrap();
     assert!(written(&store).is_empty());
 }
@@ -488,6 +489,33 @@ fn an_older_apps_write_during_the_merge_at_version_one_is_merged_too() {
 }
 
 #[test]
+fn a_copy_replaced_at_the_same_version_during_the_merge_is_merged_too() {
+    let store = FakeStore::with(b"old", 5);
+    store.state.lock().unwrap().replaced_after_read = Some(b"replaced".to_vec());
+    let handler = Handler::default();
+    put_merged(&store, "WALLET", 4, Some(&digest(b"mine")), &handler).unwrap();
+    assert_eq!(
+        *handler.merged.lock().unwrap(),
+        vec![b"old".to_vec(), b"replaced".to_vec()]
+    );
+    assert_eq!(written(&store), vec![(b"local+2".to_vec(), 5)]);
+}
+
+#[test]
+fn an_unreadable_copy_replaced_during_the_merge_is_merged() {
+    let store = FakeStore::with(b"undecryptable", 5);
+    {
+        let mut state = store.state.lock().unwrap();
+        state.unreadable = true;
+        state.replaced_after_read = Some(b"replaced".to_vec());
+    }
+    let handler = Handler::default();
+    put_merged(&store, "WALLET", 4, Some(&digest(b"mine")), &handler).unwrap();
+    assert_eq!(*handler.merged.lock().unwrap(), vec![b"replaced".to_vec()]);
+    assert_eq!(written(&store), vec![(b"local+1".to_vec(), 5)]);
+}
+
+#[test]
 fn a_slot_stamped_ahead_by_an_earlier_run_is_written_over_at_its_own_stamp() {
     // An earlier run's clock was ahead of every stamp this run gives.
     let now = crate::slots::now_ms();
@@ -524,8 +552,6 @@ fn a_newer_write_racing_an_older_one_after_a_restart_lands() {
         &crate::slots::encode(b"before restart", newer + 1_000_000_000),
         3,
     );
-    // The older write has started and lands while the newer one runs.
-    store.stamps.issue("RACE.pixel", older);
     store.state.lock().unwrap().racing = vec![crate::slots::encode(b"older", older)];
     crate::slots::put_slot(&store, "RACE", "pixel", b"newer", newer).unwrap();
     let puts = written(&store);
@@ -543,21 +569,22 @@ fn an_older_write_racing_a_newer_one_after_a_restart_steps_back() {
         &crate::slots::encode(b"before restart", newer + 1_000_000_000),
         3,
     );
-    // The newer write has started and lands while the older one runs.
-    store.stamps.issue("RACE2.pixel", newer);
     store.state.lock().unwrap().racing = vec![crate::slots::encode(b"newer", newer)];
     crate::slots::put_slot(&store, "RACE2", "pixel", b"older", older).unwrap();
     assert!(written(&store).is_empty());
 }
 
 #[test]
-fn another_clients_stamps_never_stop_a_write() {
-    let (older, newer) = (crate::slots::now_ms(), crate::slots::now_ms());
-    let other = FakeStore::default();
-    other.stamps.issue("CLIENTS.pixel", newer);
-    let store = FakeStore::with(&crate::slots::encode(b"other client", newer), 3);
-    crate::slots::put_slot(&store, "CLIENTS", "pixel", b"this client", older).unwrap();
-    assert_eq!(written(&store).len(), 1);
+fn an_older_write_steps_back_from_another_live_processs_newer_copy() {
+    // Another process stamped its copy from the wall clock, not this process's stamps.
+    let newer = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let older = newer - 1_000;
+    let store = FakeStore::with(&crate::slots::encode(b"other process", newer), 3);
+    crate::slots::put_slot(&store, "LIVE", "pixel", b"this process", older).unwrap();
+    assert!(written(&store).is_empty());
 }
 
 #[test]

@@ -3,9 +3,7 @@
 
 use crate::merge::{MergeStore, Stored, VssMergeError};
 use crate::{ConditionalKeyValue, ConditionalWriteError, VssClient, VssError};
-use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8] = b"VSLOT1";
@@ -66,31 +64,21 @@ pub(crate) fn phone_id_of<'a>(key: &str, listed: &'a str) -> Option<&'a str> {
 }
 
 static LAST_STAMP_MS: AtomicU64 = AtomicU64::new(0);
-/// The stamps one client gave each slot, which tell this run's copies from an earlier run's.
-#[derive(Clone, Default)]
-pub(crate) struct SlotStamps(Arc<Mutex<HashMap<String, HashSet<u64>>>>);
-
-impl SlotStamps {
-    pub(crate) fn issue(&self, slot_key: &str, stamp: u64) {
-        let mut stamps = self.0.lock().unwrap();
-        stamps.entry(slot_key.to_owned()).or_default().insert(stamp);
-    }
-
-    fn issued(&self, slot_key: &str, stamp: u64) -> bool {
-        let stamps = self.0.lock().unwrap();
-        stamps
-            .get(slot_key)
-            .is_some_and(|issued| issued.contains(&stamp))
-    }
-}
-
 /// The wall clock in milliseconds, but always later than the last stamp this process
 /// gave, so two writes in one millisecond or after the clock steps back keep their order.
 pub(crate) fn now_ms() -> u64 {
-    let wall = SystemTime::now()
+    stamp_at_least(wall_ms())
+}
+
+fn wall_ms() -> u64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64);
-    stamp_at_least(wall)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+/// No stamp given yet in this process is later than this.
+fn latest_ms() -> u64 {
+    wall_ms().max(LAST_STAMP_MS.load(Ordering::SeqCst))
 }
 
 fn stamp_at_least(wall: u64) -> u64 {
@@ -116,9 +104,6 @@ pub(crate) fn put_slot(
     let slot_key = slot_key(key, phone_id).map_err(|error| VssMergeError::InvalidInput {
         reason: error.to_string(),
     })?;
-    let stamps = store.stamps();
-    // Recorded before any I/O, so a delayed write of this run finds this one and steps back.
-    stamps.issue(&slot_key, written_at_ms);
     let bytes = encode(value, written_at_ms);
     for _ in 0..SLOT_ATTEMPTS {
         let expected_version = match store.listed_version(&slot_key)? {
@@ -129,13 +114,12 @@ pub(crate) fn put_slot(
                     value: stored,
                     version,
                 } => {
-                    // A later stamp this run gave the slot is a newer copy: step back. Any other
-                    // later stamp came from an earlier run whose clock was ahead: write over it
-                    // at this write's own stamp, so no copy keeps a future one.
+                    // A later stamp not past the clock is a newer copy, from this run or another
+                    // live process: step back. A stamp past the clock came from an earlier run
+                    // whose clock was ahead: write over it at this write's own stamp, so no copy
+                    // keeps a future one.
                     if let Some(slot) = decode(phone_id, &stored) {
-                        if slot.written_at_ms > written_at_ms
-                            && stamps.issued(&slot_key, slot.written_at_ms)
-                        {
+                        if slot.written_at_ms > written_at_ms && slot.written_at_ms <= latest_ms() {
                             return Ok(());
                         }
                     }

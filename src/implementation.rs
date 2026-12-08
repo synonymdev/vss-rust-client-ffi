@@ -117,7 +117,6 @@ pub struct VssClient {
     pub(crate) app_data_encryption_key: [u8; 32],
     pub(crate) app_key_obfuscator: Option<Arc<KeyObfuscator>>,
     pub(crate) seen: crate::merge::SeenDigests,
-    pub(crate) stamps: crate::slots::SlotStamps,
 }
 
 impl VssClient {
@@ -239,7 +238,6 @@ impl VssClient {
             app_data_encryption_key,
             app_key_obfuscator,
             seen: Default::default(),
-            stamps: Default::default(),
         })
     }
 

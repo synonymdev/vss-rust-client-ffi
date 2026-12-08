@@ -157,7 +157,6 @@ pub(crate) trait MergeStore {
     fn read(&self, key: &str) -> Result<Stored, VssError>;
     fn put(&self, item: ConditionalKeyValue) -> Result<i64, ConditionalWriteError>;
     fn seen(&self) -> &SeenDigests;
-    fn stamps(&self) -> &crate::slots::SlotStamps;
 }
 
 pub(crate) fn put_merged(
@@ -174,6 +173,7 @@ pub(crate) fn put_merged(
     // can reset the key to one, and a racing phone then writes the seen version.
     let mut version_rule = seen_digest.is_none().then_some(seen_version);
     for _ in 0..MERGE_ATTEMPTS {
+        let mut read_copy = false;
         let (expected_version, stored) = match store.listed_version(key)? {
             None => (0, None),
             Some(listed) if version_rule.is_some_and(|seen| !is_new_version(listed, seen)) => {
@@ -181,9 +181,15 @@ pub(crate) fn put_merged(
             }
             Some(listed) => match store.read(key)? {
                 Stored::Missing => (0, None),
-                Stored::Value { value, version } => (version, Some(value)),
+                Stored::Value { value, version } => {
+                    read_copy = true;
+                    (version, Some(value))
+                }
                 // Written over at the version listed before the read.
-                Stored::Unreadable => (listed, None),
+                Stored::Unreadable => {
+                    read_copy = true;
+                    (listed, None)
+                }
             },
         };
         let read_digest = stored.as_deref().map(digest);
@@ -195,9 +201,10 @@ pub(crate) fn put_merged(
             }
         }
         let value = handler.build()?;
-        // An older app's unconditional write leaves the key at version one, so the write
-        // below wouldn't conflict: read again and start over if the copy changed meanwhile.
-        if expected_version == LEGACY_VERSION && stored_digest(store, key)? != read_digest {
+        // An older app's unconditional write resets the key to version one, and another
+        // phone's write can then bring it back to the version read, so the write below
+        // wouldn't conflict: read again and start over if the copy changed meanwhile.
+        if read_copy && stored_digest(store, key)? != read_digest {
             version_rule = None;
             continue;
         }
@@ -323,10 +330,6 @@ impl MergeStore for VssClient {
 
     fn seen(&self) -> &SeenDigests {
         &self.seen
-    }
-
-    fn stamps(&self) -> &crate::slots::SlotStamps {
-        &self.stamps
     }
 }
 
