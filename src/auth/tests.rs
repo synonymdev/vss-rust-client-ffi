@@ -183,3 +183,34 @@ async fn auth_timeout_rejects_before_dispatch_and_same_provider_can_retry() {
         }
     }
 }
+
+#[test]
+fn a_request_error_keeps_no_signed_url() {
+    let error = without_url(VssHeaderProviderError::RequestError {
+        error: "error sending request for url (http://localhost/auth?k1=ab&sig=secret)".into(),
+    });
+    let VssHeaderProviderError::RequestError { error } = error else {
+        panic!("expected a request error");
+    };
+    assert_eq!(error, "error sending request");
+}
+
+#[tokio::test]
+async fn a_real_request_error_keeps_no_signed_url_even_with_a_bracket_in_it() {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let url = format!("http://{closed}/auth(x)?tag=login&k1=ab&sig=secret-signature");
+    let error = reqwest::Client::new().get(&url).send().await.unwrap_err();
+    let error = without_url(VssHeaderProviderError::RequestError {
+        error: error.to_string(),
+    });
+    let VssHeaderProviderError::RequestError { error } = error else {
+        panic!("expected a request error");
+    };
+    assert!(
+        !error.contains("secret-signature") && !error.contains("k1="),
+        "{error}"
+    );
+}

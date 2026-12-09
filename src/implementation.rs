@@ -116,6 +116,7 @@ pub struct VssClient {
     pub(crate) storable_builder: Arc<StorableBuilder<RandEntropySource>>,
     pub(crate) app_data_encryption_key: [u8; 32],
     pub(crate) app_key_obfuscator: Option<Arc<KeyObfuscator>>,
+    pub(crate) seen: crate::merge::SeenDigests,
 }
 
 impl VssClient {
@@ -236,6 +237,7 @@ impl VssClient {
             storable_builder,
             app_data_encryption_key,
             app_key_obfuscator,
+            seen: Default::default(),
         })
     }
 

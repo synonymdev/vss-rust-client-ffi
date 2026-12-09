@@ -19,7 +19,41 @@ impl VssHeaderProvider for AuthHeaderProvider {
             .map_err(|_| VssHeaderProviderError::RequestError {
                 error: "LNURL authentication timed out".into(),
             })?
+            .map_err(without_url)
     }
+}
+
+/// The error with any request URL cut out, since the signed callback URL carries the
+/// signature and error text reaches the apps' logs.
+fn without_url(error: VssHeaderProviderError) -> VssHeaderProviderError {
+    use VssHeaderProviderError::*;
+    match error {
+        InvalidData { error } => InvalidData {
+            error: strip_url(error),
+        },
+        RequestError { error } => RequestError {
+            error: strip_url(error),
+        },
+        AuthorizationError { error } => AuthorizationError {
+            error: strip_url(error),
+        },
+        InternalError { error } => InternalError {
+            error: strip_url(error),
+        },
+    }
+}
+
+/// Cuts the `for url (...)` a request error's text names, up to the last `)`, since a
+/// URL may hold one.
+fn strip_url(mut text: String) -> String {
+    if let Some(start) = text.find(" for url (") {
+        let end = text
+            .rfind(')')
+            .filter(|&close| close > start)
+            .map_or(text.len(), |close| close + 1);
+        text.replace_range(start..end, "");
+    }
+    text
 }
 
 #[cfg(test)]

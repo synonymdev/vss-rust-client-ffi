@@ -98,6 +98,10 @@ jobs:
             exit 1
           fi
 
+      - name: Lint the Android library
+        working-directory: bindings/android
+        run: ./gradlew lint
+
       - name: Upload Android generated outputs
         uses: actions/upload-artifact@v4
         with:
