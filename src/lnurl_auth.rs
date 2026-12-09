@@ -6,6 +6,7 @@
 //! host of the configured auth URL, so the auth server can move hosts while wallets keep
 //! the same linking key (the JWT `sub` that VSS stores data under).
 
+use crate::auth::AuthHeaderProvider;
 use crate::errors::VssError;
 use crate::implementation::{VSS_HARDENED_CHILD_INDEX, VSS_LNURL_AUTH_HARDENED_CHILD_INDEX};
 use async_trait::async_trait;
@@ -42,14 +43,15 @@ pub(crate) fn lnurl_auth_header_provider(
     let provider_error = |e: VssHeaderProviderError| VssError::ConnectionError {
         error_details: format!("Failed to create LNURL-auth provider: {}", e),
     };
-    match key_domain {
-        None => Ok(Arc::new(
+    let provider: Arc<dyn VssHeaderProvider> = match key_domain {
+        None => Arc::new(
             LnurlAuthToJwtProvider::new(parent_key, url, HashMap::new()).map_err(provider_error)?,
-        )),
-        Some(key_domain) => Ok(Arc::new(
+        ),
+        Some(key_domain) => Arc::new(
             KeyDomainLnurlAuthProvider::new(parent_key, url, key_domain).map_err(provider_error)?,
-        )),
-    }
+        ),
+    };
+    Ok(Arc::new(AuthHeaderProvider(provider)))
 }
 
 /// LNURL-auth parent key of the LDK client: `m/877'/138'` from the full 64-byte seed,
