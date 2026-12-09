@@ -27,6 +27,9 @@ enum Rule {
     PerKey(&'static Rule),
     /// An object whose named fields merge by their rules; the rest as `Local`.
     Fields(&'static [(&'static str, Rule)]),
+    /// As `Fields`, for a Paykit payment state: an active attempt taken from the other
+    /// copy brings its proof, since a restore needs exactly one proof for that attempt.
+    PaykitState(&'static [(&'static str, Rule)]),
 }
 
 use Rule::*;
@@ -50,7 +53,7 @@ const WALLET: Rule = Fields(&[
     ),
     (
         "paykitPaymentState",
-        Fields(&[
+        PaykitState(&[
             ("allowances", PerKey(&ALLOWANCE)),
             ("sentReceipts", PerKey(&Union)),
         ]),
@@ -151,8 +154,12 @@ fn merge_values(rule: &Rule, local: Option<Value>, stored: Option<Value>) -> Opt
     let empty = || Some(Value::Object(Map::new()));
     let (local, stored) = match (rule, local, stored) {
         (Drop, _, _) => return None,
-        (PerKey(_) | Fields(_), None, Some(stored)) if stored.is_object() => (empty()?, stored),
-        (PerKey(_) | Fields(_), Some(local), None) if local.is_object() => (local, empty()?),
+        (PerKey(_) | Fields(_) | PaykitState(_), None, Some(stored)) if stored.is_object() => {
+            (empty()?, stored)
+        }
+        (PerKey(_) | Fields(_) | PaykitState(_), Some(local), None) if local.is_object() => {
+            (local, empty()?)
+        }
         (_, None, stored) => return stored,
         (_, local, None) => return local,
         (_, Some(local), Some(stored)) => (local, stored),
@@ -173,13 +180,62 @@ fn merge_values(rule: &Rule, local: Option<Value>, stored: Option<Value>) -> Opt
             _ => false,
         }),
         PerKey(entry) => objects(local, stored, |_| *entry),
-        Fields(fields) => objects(local, stored, |key| {
-            fields
-                .iter()
-                .find(|(name, _)| *name == key)
-                .map_or(&Local, |(_, rule)| rule)
-        }),
+        Fields(fields) => objects(local, stored, |key| field_rule(fields, key)),
+        PaykitState(fields) => {
+            let attempt_from_stored = local.get(ACTIVE_ATTEMPT).is_none_or(Value::is_null);
+            let proofs = stored.get(PROOFS).cloned();
+            let mut merged = objects(local, stored, |key| field_rule(fields, key));
+            if attempt_from_stored {
+                with_attempt_proof(&mut merged, proofs);
+            }
+            merged
+        }
     })
+}
+
+fn field_rule<'a>(fields: &'a [(&'static str, Rule)], key: &str) -> &'a Rule {
+    fields
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map_or(&Local, |(_, rule)| rule)
+}
+
+const ACTIVE_ATTEMPT: &str = "activeOnchainAttempt";
+const PROOFS: &str = "pendingProofs";
+
+/// Puts the other copy's proof for the merged active attempt, matched by request and
+/// payer, in place of any this phone holds for that request: a restore takes exactly one.
+fn with_attempt_proof(state: &mut Value, stored_proofs: Option<Value>) {
+    let attempt = state
+        .get(ACTIVE_ATTEMPT)
+        .filter(|attempt| !attempt.is_null());
+    let key = attempt
+        .and_then(|attempt| Some((attempt.get("requestId")?, attempt.get("payerIdentity")?)));
+    let Some((request, payer)) = key.filter(|(request, _)| !request.is_null()) else {
+        return;
+    };
+    let (request, payer) = (request.clone(), payer.clone());
+    let for_attempt = |proof: &Value| {
+        proof.get("requestId") == Some(&request) && proof.get("identity") == Some(&payer)
+    };
+    let Some(Value::Array(stored_proofs)) = stored_proofs else {
+        return;
+    };
+    let theirs: Vec<Value> = stored_proofs
+        .into_iter()
+        .filter(|proof| for_attempt(proof))
+        .collect();
+    let Value::Object(fields) = state else { return };
+    if theirs.is_empty() {
+        return;
+    }
+    let mut proofs = match fields.remove(PROOFS) {
+        Some(Value::Array(proofs)) => proofs,
+        _ => Vec::new(),
+    };
+    proofs.retain(|proof| !for_attempt(proof));
+    proofs.extend(theirs);
+    fields.insert(PROOFS.into(), Value::Array(proofs));
 }
 
 /// A number exactly, for any value a u64 or i64 holds, then as a float.
@@ -279,6 +335,47 @@ mod tests {
                 "unannouncedOfferIds": ["s1"],
             }}}})
         );
+    }
+
+    fn paykit_state(attempt: Value, proofs: Value) -> Value {
+        json!({"paykitPaymentState": {"subscriptions": {}, "pendingProofs": proofs, "activeOnchainAttempt": attempt}})
+    }
+
+    fn proof(request: &str, address: &str) -> Value {
+        json!({"identity": "pubkyz", "requestId": {"paymentRequestId": request}, "onchainAddress": address})
+    }
+
+    fn attempt(request: &str) -> Value {
+        json!({"attemptId": "a1", "requestId": {"paymentRequestId": request}, "payerIdentity": "pubkyz"})
+    }
+
+    #[test]
+    fn an_active_attempt_taken_from_the_other_copy_brings_its_proof() {
+        let stored = paykit_state(
+            attempt("r1"),
+            json!([proof("r1", "bc1q"), proof("r0", "old")]),
+        );
+        assert_eq!(
+            merged("WALLET", paykit_state(Value::Null, json!([])), stored),
+            paykit_state(attempt("r1"), json!([proof("r1", "bc1q")]))
+        );
+    }
+
+    #[test]
+    fn a_proof_held_here_for_the_taken_attempts_request_gives_way_to_its_own() {
+        let local = json!({"paykitPaymentState": {"pendingProofs": [proof("r1", "stale"), proof("r2", "mine")]}});
+        let stored = paykit_state(attempt("r1"), json!([proof("r1", "bc1q")]));
+        assert_eq!(
+            merged("WALLET", local, stored)["paykitPaymentState"]["pendingProofs"],
+            json!([proof("r2", "mine"), proof("r1", "bc1q")])
+        );
+    }
+
+    #[test]
+    fn this_phones_active_attempt_keeps_this_phones_proofs() {
+        let local = paykit_state(attempt("r2"), json!([proof("r2", "mine")]));
+        let stored = paykit_state(attempt("r1"), json!([proof("r1", "bc1q")]));
+        assert_eq!(merged("WALLET", local.clone(), stored), local);
     }
 
     #[test]
