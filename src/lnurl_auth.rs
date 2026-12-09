@@ -162,9 +162,6 @@ impl KeyDomainLnurlAuthProvider {
     }
 
     async fn fetch_jwt_token(&self) -> Result<JwtToken, VssHeaderProviderError> {
-        let request_error = |e: reqwest::Error| VssHeaderProviderError::RequestError {
-            error: e.to_string(),
-        };
         let lnurl_str = self
             .client
             .get(self.url.clone())
@@ -356,6 +353,13 @@ fn parse_jwt_token(jwt_token: String) -> Result<JwtToken, VssHeaderProviderError
     })
 }
 
+/// The error without its URL, since the signed callback URL carries the signature.
+fn request_error(error: reqwest::Error) -> VssHeaderProviderError {
+    VssHeaderProviderError::RequestError {
+        error: error.without_url().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader, Write};
@@ -365,6 +369,23 @@ mod tests {
     use super::*;
 
     const K1: &str = "e2af6254a8df433264fa23f67eb8188635d15ce883e8fc020989d5f82ae6f11e";
+
+    #[tokio::test]
+    async fn a_failed_request_leaves_its_signed_url_out_of_the_error() {
+        let closed = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let url = format!("http://{closed}/auth?k1={K1}&sig=secret-signature");
+        let error = reqwest::Client::new().get(&url).send().await.unwrap_err();
+        let VssHeaderProviderError::RequestError { error } = request_error(error) else {
+            panic!("expected a request error");
+        };
+        assert!(
+            !error.contains("secret-signature") && !error.contains(K1),
+            "{error}"
+        );
+    }
 
     fn upstream_test_parent_key() -> Xpriv {
         let bytes: [u8; 32] =

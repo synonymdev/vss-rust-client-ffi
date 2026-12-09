@@ -39,7 +39,7 @@ def panic_strategy(profiles, name):
 
 
 def commands(line):
-    """The commands on a line, split at `&&`, `||` and `;` and cut at a comment, outside quotes."""
+    """The commands on a line, split at `;`, `|` and `&` (`&&` and `||` too) and cut at a comment, outside quotes."""
     parts, part, quote, word_start, i = [], "", None, True, 0
     while i < len(line):
         char = line[i]
@@ -53,14 +53,21 @@ def commands(line):
             quote = char
         elif char == "#" and word_start:
             break
-        elif line.startswith(("&&", "||"), i) or char == ";":
+        elif char in ";|&" and not redirect(line, i):
             parts.append(part)
-            part, word_start, i = "", True, i + (1 if char == ";" else 2)
+            part, word_start, i = "", True, i + (2 if line.startswith(("&&", "||"), i) else 1)
             continue
         part += char
         word_start = not quote and (char.isspace() or char in "|&()")
         i += 1
     return parts + [part]
+
+
+def redirect(line, i):
+    """Whether the `&` or `|` at `i` is part of a redirection (`2>&1`, `&>`, `>|`), not a separator."""
+    before = line[i - 1] if i else None
+    after = line[i + 1] if i + 1 < len(line) else None
+    return line[i] in "|&" and (before in ("<", ">") or (line[i] == "&" and after == ">"))
 
 
 def profile(command):
@@ -88,7 +95,7 @@ def built_profiles(script):
     text = re.sub(r"(?m)^([ \t]*#.*|.*\s#[^\"'\n]*)\\$", r"\1", Path(script).read_text())
     text = text.replace("\\\n", " ")
     profiles = set()
-    # Each command on a line, so a second build joined by `&&`, `||` or `;` is read too.
+    # Each command on a line, so a second build joined by `&&`, `||`, `;` or a pipe is read too.
     lines = (part for line in text.splitlines() for part in commands(line))
     for line in lines:
         if line.lstrip().startswith("#") or not re.search(r"\bcargo\b(.*\sbuild\b|.*\s(b|rustc)(?![^\s;&|)<>]))", line):
