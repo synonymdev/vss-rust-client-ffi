@@ -63,6 +63,8 @@ def commands(line):
     return parts + [part]
 
 
+# `cargo` as a command word: after any subshell or group openers and variable assignments, with or without a path.
+CARGO_WORD = r"\s*[({\s]*(?:\w+=\S*\s+)*[\"']?(?:[^\s=\"']*/)?cargo[\"']?(?=[\s;&|)]|$)"
 CARGO_BUILD = r"\bcargo\b(.*\sbuild\b|.*\s(b|rustc)(?![^\s;&|)<>]))"
 
 
@@ -124,12 +126,20 @@ def lift_substitutions(line):
     return out, lifted
 
 
+def runs_cargo_build(text):
+    """Whether one of the commands in `text` is a cargo build with `cargo` as its command word, not just text naming it."""
+    outer, lifted = lift_substitutions(text)
+    return any(re.match(CARGO_WORD, part) and re.search(CARGO_BUILD, part) for part in commands(outer)) or any(
+        runs_cargo_build(inner) for _, inner in lifted
+    )
+
+
 def all_commands(line):
     """Every command on a line, a command substitution's own commands included, as pairs: the command with its
     substitutions lifted out, and the same command with their text put back."""
     outer, lifted = lift_substitutions(line)
-    # A substitution that is itself a cargo build is checked as its own command, so it stays lifted here.
-    back = [text if not re.search(CARGO_BUILD, inner) else f"$__lifted{n}__" for n, (text, inner) in enumerate(lifted)]
+    # A substitution that runs a cargo build is checked as its own command, so it stays lifted here.
+    back = [f"$__lifted{n}__" if runs_cargo_build(inner) else text for n, (text, inner) in enumerate(lifted)]
     for part in commands(outer):
         yield part, re.sub(r"\$__lifted(\d+)__", lambda match: back[int(match[1])], part)
     for _, inner in lifted:
