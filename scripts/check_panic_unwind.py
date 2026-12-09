@@ -63,6 +63,71 @@ def commands(line):
     return parts + [part]
 
 
+def substitution_end(line, i):
+    """The index just past the `$(...)` or backtick command substitution that starts at `i`."""
+    if line[i] == "`":
+        j = i + 1
+        while j < len(line) and line[j] != "`":
+            j += 2 if line[j] == "\\" else 1
+        return min(j, len(line)) + 1
+    j, depth, quote = i + 2, 1, None
+    while j < len(line):
+        char = line[j]
+        if char == "\\" and quote != "'":
+            j += 2
+            continue
+        if quote == "'":
+            quote = None if char == "'" else quote
+        elif line.startswith("$(", j) or char == "`":
+            j = substitution_end(line, j)
+            continue
+        elif quote:
+            quote = None if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return len(line) + 1  # unclosed: the substitution runs to the end of the line
+
+
+def lift_substitutions(line):
+    """`line` with each command substitution replaced by one plain word, and the substitutions' contents."""
+    out, inner, quote, word_start, i = "", [], None, True, 0
+    while i < len(line):
+        char = line[i]
+        if char == "\\" and quote != "'":
+            out, word_start, i = out + line[i : i + 2], False, i + 2
+            continue
+        if char == "#" and word_start and not quote:
+            break  # a comment: its text is never run
+        if quote != "'" and (line.startswith("$(", i) or char == "`"):
+            end = substitution_end(line, i)
+            inner.append(line[i + (1 if char == "`" else 2) : end - 1])
+            # `$_` stands in for the output: no flag, and no profile name it could pass as.
+            out, word_start, i = out + "$_", False, end
+            continue
+        if quote:
+            quote = None if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        out, i = out + char, i + 1
+        word_start = not quote and (char.isspace() or char in ";|&()")
+    return out, inner
+
+
+def all_commands(line):
+    """Every command on a line, a command substitution's own commands included, each without the substitutions."""
+    outer, inner = lift_substitutions(line)
+    yield from commands(outer)
+    for text in inner:
+        yield from all_commands(text)
+
+
 def redirect(line, i):
     """Whether the `&` or `|` at `i` is part of a redirection (`2>&1`, `&>`, `>|`), not a separator."""
     before = line[i - 1] if i else None
@@ -95,8 +160,8 @@ def built_profiles(script):
     text = re.sub(r"(?m)^([ \t]*#.*|.*\s#[^\"'\n]*)\\$", r"\1", Path(script).read_text())
     text = text.replace("\\\n", " ")
     profiles = set()
-    # Each command on a line, so a second build joined by `&&`, `||`, `;` or a pipe is read too.
-    lines = (part for line in text.splitlines() for part in commands(line))
+    # Each command on a line, so a second build joined by `&&`, `||`, `;` or a pipe, or run in `$(...)`, is read too.
+    lines = (part for line in text.splitlines() for part in all_commands(line))
     for line in lines:
         if line.lstrip().startswith("#") or not re.search(r"\bcargo\b(.*\sbuild\b|.*\s(b|rustc)(?![^\s;&|)<>]))", line):
             continue
