@@ -63,6 +63,9 @@ def commands(line):
     return parts + [part]
 
 
+CARGO_BUILD = r"\bcargo\b(.*\sbuild\b|.*\s(b|rustc)(?![^\s;&|)<>]))"
+
+
 def substitution_end(line, i):
     """The index just past the `$(...)` or backtick command substitution that starts at `i`."""
     if line[i] == "`":
@@ -96,8 +99,9 @@ def substitution_end(line, i):
 
 
 def lift_substitutions(line):
-    """`line` with each command substitution replaced by one plain word, and the substitutions' contents."""
-    out, inner, quote, word_start, i = "", [], None, True, 0
+    """`line` with each command substitution replaced by a numbered placeholder word, and each substitution's
+    original text and contents."""
+    out, lifted, quote, word_start, i = "", [], None, True, 0
     while i < len(line):
         char = line[i]
         if char == "\\" and quote != "'":
@@ -107,9 +111,9 @@ def lift_substitutions(line):
             break  # a comment: its text is never run
         if quote != "'" and (line.startswith("$(", i) or char == "`"):
             end = substitution_end(line, i)
-            inner.append(line[i + (1 if char == "`" else 2) : end - 1])
-            # `$_` stands in for the output: no flag, and no profile name it could pass as.
-            out, word_start, i = out + "$_", False, end
+            lifted.append((line[i:end], line[i + (1 if char == "`" else 2) : end - 1]))
+            # The placeholder stands in for the output: no flag, and no profile name it could pass as.
+            out, word_start, i = out + f"$__lifted{len(lifted) - 1}__", False, end
             continue
         if quote:
             quote = None if char == quote else quote
@@ -117,15 +121,19 @@ def lift_substitutions(line):
             quote = char
         out, i = out + char, i + 1
         word_start = not quote and (char.isspace() or char in ";|&()")
-    return out, inner
+    return out, lifted
 
 
 def all_commands(line):
-    """Every command on a line, a command substitution's own commands included, each without the substitutions."""
-    outer, inner = lift_substitutions(line)
-    yield from commands(outer)
-    for text in inner:
-        yield from all_commands(text)
+    """Every command on a line, a command substitution's own commands included, as pairs: the command with its
+    substitutions lifted out, and the same command with their text put back."""
+    outer, lifted = lift_substitutions(line)
+    # A substitution that is itself a cargo build is checked as its own command, so it stays lifted here.
+    back = [text if not re.search(CARGO_BUILD, inner) else f"$__lifted{n}__" for n, (text, inner) in enumerate(lifted)]
+    for part in commands(outer):
+        yield part, re.sub(r"\$__lifted(\d+)__", lambda match: back[int(match[1])], part)
+    for _, inner in lifted:
+        yield from all_commands(inner)
 
 
 def redirect(line, i):
@@ -161,13 +169,14 @@ def built_profiles(script):
     text = text.replace("\\\n", " ")
     profiles = set()
     # Each command on a line, so a second build joined by `&&`, `||`, `;` or a pipe, or run in `$(...)`, is read too.
-    lines = (part for line in text.splitlines() for part in all_commands(line))
-    for line in lines:
-        if line.lstrip().startswith("#") or not re.search(r"\bcargo\b(.*\sbuild\b|.*\s(b|rustc)(?![^\s;&|)<>]))", line):
+    # A `cargo` or `--target` spelled inside a substitution still marks a mobile build, so both are looked for in
+    # the command with its substitutions put back; the profile comes from the command without them.
+    for lifted, full in (pair for line in text.splitlines() for pair in all_commands(line)):
+        if full.lstrip().startswith("#") or not re.search(CARGO_BUILD, full):
             continue
-        if not re.search(r"\s[\"']?--target[\"']?[ =]|\bcargo(\s+\+\S+)?\s+ndk\s", line):
+        if not re.search(r"\s[\"']?--target[\"']?[ =]|\bcargo(\s+\+\S+)?\s+ndk\s", full):
             continue  # a host build, only used to generate bindings
-        profiles.add(profile(line))
+        profiles.add(profile(lifted))
     return profiles
 
 
