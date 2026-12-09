@@ -67,21 +67,21 @@ impl MergeStore for FakeStore {
         Ok(read)
     }
 
-    fn put(&self, item: ConditionalKeyValue) -> Result<i64, ConditionalWriteError> {
+    fn put(&self, item: ConditionalKeyValue) -> Result<i64, VssMergeError> {
         self.wait_on_runtime();
         let mut state = self.state.lock().unwrap();
         if let Some(error) = state.put_error.take() {
-            return Err(error);
+            return Err(error.into());
         }
         let current = state.stored.as_ref().map_or(0, |(_, v)| *v);
         if !state.racing.is_empty() {
             let other = state.racing.remove(0);
             state.stored = Some((other, current + 1));
             state.unreadable = false;
-            return Err(ConditionalWriteError::Conflict);
+            return Err(VssMergeError::Conflict);
         }
         if item.expected_version != current {
-            return Err(ConditionalWriteError::Conflict);
+            return Err(VssMergeError::Conflict);
         }
         state.stored = Some((item.value.clone(), current + 1));
         state.unreadable = false;

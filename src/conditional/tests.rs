@@ -365,6 +365,24 @@ async fn server_rejection_is_not_an_unknown_commit() {
 }
 
 #[tokio::test]
+async fn a_merge_write_retries_an_auth_failure_but_not_an_invalid_request() {
+    for (reply, retried) in [(Reply::RejectAuth, true), (Reply::RejectInvalid, false)] {
+        let server = Server::new().await;
+        server.store.lock().await.reply = reply;
+        let client = server.client("wallet").await;
+        let result = client
+            .send_conditional(vec![item("head", b"candidate", 0)], classify_merge_write)
+            .await;
+        if retried {
+            assert!(matches!(result, Err(VssMergeError::Unavailable { .. })));
+        } else {
+            assert!(matches!(result, Err(VssMergeError::Rejected)));
+        }
+        assert!(server.store.lock().await.values.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn exported_write_keeps_original_client_when_singleton_is_replaced() {
     let _serial = crate::FFI_TEST_LOCK.lock().await;
     struct ResetClient;

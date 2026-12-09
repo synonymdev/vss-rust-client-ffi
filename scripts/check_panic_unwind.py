@@ -6,6 +6,7 @@ Needs Python 3.11+ for `tomllib`.
 """
 
 import re
+import shlex
 import sys
 import tomllib
 from pathlib import Path
@@ -39,26 +40,46 @@ def panic_strategy(profiles, name):
 
 def commands(line):
     """The commands on a line, split at `&&`, `||` and `;` and cut at a comment, outside quotes."""
-    parts, part, quote, i = [], "", None, 0
+    parts, part, quote, word_start, i = [], "", None, True, 0
     while i < len(line):
         char = line[i]
         if char == "\\" and quote != "'":
             part += line[i : i + 2]
-            i += 2
+            word_start, i = False, i + 2
             continue
         if quote:
             quote = None if char == quote else quote
         elif char in "\"'":
             quote = char
-        elif char == "#" and (i == 0 or line[i - 1].isspace() or line[i - 1] in ";&|"):
+        elif char == "#" and word_start:
             break
         elif line.startswith(("&&", "||"), i) or char == ";":
             parts.append(part)
-            part, i = "", i + (1 if char == ";" else 2)
+            part, word_start, i = "", True, i + (1 if char == ";" else 2)
             continue
         part += char
+        word_start = not quote and (char.isspace() or char in "|&()")
         i += 1
     return parts + [part]
+
+
+def profile(command):
+    """The profile `command` builds with, from its shell words, or None when it names none."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.commenters = ""
+        words = list(lexer)
+    except ValueError:
+        return None
+    named, release = None, False
+    for word, following in zip(words, words[1:] + [None]):
+        if word == "--profile":
+            named = following
+        elif word.startswith("--profile="):
+            named = word.split("=", 1)[1]
+        elif word in ("--release", "-r"):
+            release = True
+    return named or ("release" if release else None)
 
 
 def built_profiles(script):
@@ -74,9 +95,7 @@ def built_profiles(script):
             continue
         if not re.search(r"\s[\"']?--target[\"']?[ =]|\bcargo(\s+\+\S+)?\s+ndk\s", line):
             continue  # a host build, only used to generate bindings
-        named = re.search(r"--profile(?:=|\s+)(\"[^\"]*\"|'[^']*'|[^\s;&|)]+)", line)
-        release = re.search(r"\s([\"']?)(--release|-r)\1(?![\w-])", line)
-        profiles.add(re.sub(r"^([\"'])(.*)\1$", r"\2", named[1]) if named else "release" if release else None)
+        profiles.add(profile(line))
     return profiles
 
 

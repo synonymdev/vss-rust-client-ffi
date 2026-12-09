@@ -156,7 +156,7 @@ pub(crate) enum Stored {
 pub(crate) trait MergeStore {
     fn listed_version(&self, key: &str) -> Result<Option<i64>, VssError>;
     fn read(&self, key: &str) -> Result<Stored, VssError>;
-    fn put(&self, item: ConditionalKeyValue) -> Result<i64, ConditionalWriteError>;
+    fn put(&self, item: ConditionalKeyValue) -> Result<i64, VssMergeError>;
     fn seen(&self) -> &SeenDigests;
 }
 
@@ -223,8 +223,8 @@ pub(crate) fn put_merged(
                     digest: written,
                 })
             }
-            Err(ConditionalWriteError::Conflict) => version_rule = None,
-            Err(error) => return Err(error.into()),
+            Err(VssMergeError::Conflict) => version_rule = None,
+            Err(error) => return Err(error),
         }
     }
     Err(VssMergeError::Conflict)
@@ -324,8 +324,10 @@ impl MergeStore for VssClient {
         }
     }
 
-    fn put(&self, item: ConditionalKeyValue) -> Result<i64, ConditionalWriteError> {
-        let written = crate::block_on(self.put_conditional(vec![item]))?;
+    fn put(&self, item: ConditionalKeyValue) -> Result<i64, VssMergeError> {
+        let written = crate::block_on(
+            self.send_conditional(vec![item], crate::conditional::classify_merge_write),
+        )?;
         Ok(written[0].version)
     }
 

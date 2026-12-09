@@ -2,7 +2,7 @@
 //! a restore takes the slot written last.
 
 use crate::merge::{MergeStore, Stored, VssMergeError};
-use crate::{ConditionalKeyValue, ConditionalWriteError, VssClient, VssError};
+use crate::{ConditionalKeyValue, VssClient, VssError};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -137,8 +137,8 @@ pub(crate) fn put_slot(
         };
         match store.put(item) {
             Ok(_) => return Ok(()),
-            Err(ConditionalWriteError::Conflict) => {}
-            Err(error) => return Err(error.into()),
+            Err(VssMergeError::Conflict) => {}
+            Err(error) => return Err(error),
         }
     }
     Err(VssMergeError::Conflict)
