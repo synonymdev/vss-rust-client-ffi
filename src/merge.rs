@@ -65,7 +65,7 @@ pub enum VssMergeError {
     InvalidInput { reason: String },
     #[error("The merge handler failed: {reason}")]
     Handler { reason: String },
-    /// The server rejected the request or the stored copy can't be read: retrying won't help.
+    /// The stored copy can't be read: retrying won't help.
     #[error("Reading the stored copy failed: {error_details}")]
     Read { error_details: String },
     /// The server could not be reached or failed for now: retry later.
@@ -91,13 +91,14 @@ impl From<VssError> for VssMergeError {
     fn from(error: VssError) -> Self {
         let error_details = error.to_string();
         match error {
+            // An auth failure is often the auth host being down for now, so it's retried too.
             VssError::ConnectionError { .. }
             | VssError::NetworkError { .. }
             | VssError::StoreError { .. }
             | VssError::PutError { .. }
+            | VssError::AuthError { .. }
             | VssError::UnknownError { .. } => Self::Unavailable { error_details },
-            VssError::AuthError { .. }
-            | VssError::GetError { .. }
+            VssError::GetError { .. }
             | VssError::ListError { .. }
             | VssError::DeleteError { .. }
             | VssError::InvalidData { .. } => Self::Read { error_details },

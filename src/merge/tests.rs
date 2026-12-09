@@ -347,9 +347,12 @@ fn after_a_conflict_a_copy_at_the_seen_version_is_still_merged() {
 }
 
 #[test]
-fn transport_failures_are_unavailable_and_auth_failures_are_not() {
+fn transport_and_auth_failures_are_unavailable_and_read_failures_are_not() {
     let details = || "x".to_owned();
     for error in [
+        VssError::AuthError {
+            error_details: details(),
+        },
         VssError::ConnectionError {
             error_details: details(),
         },
@@ -366,9 +369,6 @@ fn transport_failures_are_unavailable_and_auth_failures_are_not() {
         ));
     }
     for error in [
-        VssError::AuthError {
-            error_details: details(),
-        },
         VssError::InvalidData {
             error_details: details(),
         },
