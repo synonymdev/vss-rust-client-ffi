@@ -1709,7 +1709,7 @@ public enum VssMergeError: Swift.Error {
     case Handler(reason: String
     )
     /**
-     * The server rejected the request or the stored copy can't be read: retrying won't help.
+     * The stored copy can't be read: retrying won't help.
      */
     case Read(errorDetails: String
     )
@@ -2639,6 +2639,10 @@ public func vssPutConditional(items: [ConditionalKeyValue])async throws  -> [Key
  * digest and pass them on the next call. Without a saved digest, as on the first write
  * after an upgrade, a copy at `seen_version` other than version one isn't downloaded.
  *
+ * The copy is read again just before the write, but an older app's unconditional write
+ * that lands between that read and the write, at the version read, isn't seen: the
+ * conditional write checks only the version.
+ *
  * Blocking: call it off the main thread. The handler runs with no runtime held, so it
  * may call this client, from any thread.
  */
@@ -2836,7 +2840,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_conditional() != 20681) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_merged() != 25182) {
+    if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_merged() != 3371) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_put_slot() != 47849) {

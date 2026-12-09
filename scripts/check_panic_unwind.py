@@ -43,7 +43,9 @@ def built_profiles(script):
     text = re.sub(r"(?m)^([ \t]*#.*|.*\s#[^\"'\n]*)\\$", r"\1", Path(script).read_text())
     commands = text.replace("\\\n", " ")
     profiles = set()
-    for line in commands.splitlines():
+    # Each command on a line, so a second build joined by `&&`, `||` or `;` is read too.
+    lines = (part for line in commands.splitlines() for part in re.split(r"&&|\|\||;", re.split(r"(?:^|\s)#", line)[0]))
+    for line in lines:
         if line.lstrip().startswith("#") or not re.search(r"\bcargo\b(.*\sbuild\b|[^#;&|]*\s(b|rustc)(?![^\s;&|)<>]))", line):
             continue
         if not re.search(r"\s[\"']?--target[\"']?[ =]|\bcargo(\s+\+\S+)?\s+ndk\s", line):

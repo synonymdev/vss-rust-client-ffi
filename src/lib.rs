@@ -346,6 +346,10 @@ pub async fn vss_put_conditional(
 /// digest and pass them on the next call. Without a saved digest, as on the first write
 /// after an upgrade, a copy at `seen_version` other than version one isn't downloaded.
 ///
+/// The copy is read again just before the write, but an older app's unconditional write
+/// that lands between that read and the write, at the version read, isn't seen: the
+/// conditional write checks only the version.
+///
 /// Blocking: call it off the main thread. The handler runs with no runtime held, so it
 /// may call this client, from any thread.
 #[uniffi::export]
