@@ -37,23 +37,45 @@ def panic_strategy(profiles, name):
     return "unwind"
 
 
+def commands(line):
+    """The commands on a line, split at `&&`, `||` and `;` and cut at a comment, outside quotes."""
+    parts, part, quote, i = [], "", None, 0
+    while i < len(line):
+        char = line[i]
+        if char == "\\" and quote != "'":
+            part += line[i : i + 2]
+            i += 2
+            continue
+        if quote:
+            quote = None if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char == "#" and (i == 0 or line[i - 1].isspace() or line[i - 1] in ";&|"):
+            break
+        elif line.startswith(("&&", "||"), i) or char == ";":
+            parts.append(part)
+            part, i = "", i + (1 if char == ";" else 2)
+            continue
+        part += char
+        i += 1
+    return parts + [part]
+
+
 def built_profiles(script):
     """The profile of each command in `script` that builds for a mobile target."""
     # A backslash at the end of a comment does not continue the line.
     text = re.sub(r"(?m)^([ \t]*#.*|.*\s#[^\"'\n]*)\\$", r"\1", Path(script).read_text())
-    commands = text.replace("\\\n", " ")
+    text = text.replace("\\\n", " ")
     profiles = set()
     # Each command on a line, so a second build joined by `&&`, `||` or `;` is read too.
-    lines = (part for line in commands.splitlines() for part in re.split(r"&&|\|\||;", re.split(r"(?:^|\s)#", line)[0]))
+    lines = (part for line in text.splitlines() for part in commands(line))
     for line in lines:
-        if line.lstrip().startswith("#") or not re.search(r"\bcargo\b(.*\sbuild\b|[^#;&|]*\s(b|rustc)(?![^\s;&|)<>]))", line):
+        if line.lstrip().startswith("#") or not re.search(r"\bcargo\b(.*\sbuild\b|.*\s(b|rustc)(?![^\s;&|)<>]))", line):
             continue
         if not re.search(r"\s[\"']?--target[\"']?[ =]|\bcargo(\s+\+\S+)?\s+ndk\s", line):
             continue  # a host build, only used to generate bindings
-        # Flags are read only up to a `#`, so a comment cannot supply one.
-        flags = re.split(r"\s#", line)[0]
-        named = re.search(r"--profile(?:=|\s+)(\"[^\"]*\"|'[^']*'|[^\s;&|)]+)", flags)
-        release = re.search(r"\s([\"']?)(--release|-r)\1(?![\w-])", flags)
+        named = re.search(r"--profile(?:=|\s+)(\"[^\"]*\"|'[^']*'|[^\s;&|)]+)", line)
+        release = re.search(r"\s([\"']?)(--release|-r)\1(?![\w-])", line)
         profiles.add(re.sub(r"^([\"'])(.*)\1$", r"\2", named[1]) if named else "release" if release else None)
     return profiles
 

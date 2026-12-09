@@ -216,7 +216,12 @@ fn with_attempt_proof(state: &mut Value, stored_proofs: Option<Value>) {
     };
     let (request, payer) = (request.clone(), payer.clone());
     let for_attempt = |proof: &Value| {
-        proof.get("requestId") == Some(&request) && proof.get("identity") == Some(&payer)
+        proof
+            .get("requestId")
+            .is_some_and(|it| same_decoded(it, &request))
+            && proof
+                .get("identity")
+                .is_some_and(|it| same_decoded(it, &payer))
     };
     let Some(Value::Array(stored_proofs)) = stored_proofs else {
         return;
@@ -236,6 +241,27 @@ fn with_attempt_proof(state: &mut Value, stored_proofs: Option<Value>) {
     proofs.retain(|proof| !for_attempt(proof));
     proofs.extend(theirs);
     fields.insert(PROOFS.into(), Value::Array(proofs));
+}
+
+/// Equal as the apps decode them, where a null field and a missing one are the same.
+fn same_decoded(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => {
+            let set = |fields: &serde_json::Map<String, Value>| {
+                fields.iter().filter(|(_, value)| !value.is_null()).count()
+            };
+            set(a) == set(b)
+                && a.iter()
+                    .filter(|(_, value)| !value.is_null())
+                    .all(|(key, value)| {
+                        b.get(key).is_some_and(|theirs| same_decoded(value, theirs))
+                    })
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_decoded(a, b))
+        }
+        _ => a == b,
+    }
 }
 
 /// A number exactly, for any value a u64 or i64 holds, then as a float.
@@ -368,6 +394,17 @@ mod tests {
         assert_eq!(
             merged("WALLET", local, stored)["paykitPaymentState"]["pendingProofs"],
             json!([proof("r2", "mine"), proof("r1", "bc1q")])
+        );
+    }
+
+    #[test]
+    fn a_proof_held_here_that_differs_only_by_a_null_field_gives_way_too() {
+        let mine = json!({"identity": "pubkyz", "requestId": {"paymentRequestId": "r1", "billingPeriodStartsAt": null}, "onchainAddress": "stale"});
+        let local = json!({"paykitPaymentState": {"pendingProofs": [mine]}});
+        let stored = paykit_state(attempt("r1"), json!([proof("r1", "bc1q")]));
+        assert_eq!(
+            merged("WALLET", local, stored)["paykitPaymentState"]["pendingProofs"],
+            json!([proof("r1", "bc1q")])
         );
     }
 
