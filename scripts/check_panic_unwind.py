@@ -5,6 +5,7 @@ UniFFI turns a Rust panic into a Kotlin or Swift error only when the library unw
 Needs Python 3.11+ for `tomllib`.
 """
 
+import functools
 import re
 import shlex
 import sys
@@ -131,6 +132,7 @@ def mobile_build(command):
     return bool(re.search(r"\s[\"']?--target[\"']?[ =]|\bcargo[)\"'`]*(\s+\+\S+)?\s+ndk\s", command))
 
 
+@functools.cache  # each substitution is classified once, however deep it nests
 def runs_mobile_build(text):
     """Whether one of the commands in `text`, a nested substitution's included, is a mobile build."""
     return any(mobile_build(full) for _, full in all_commands(text))
