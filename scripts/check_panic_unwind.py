@@ -63,8 +63,6 @@ def commands(line):
     return parts + [part]
 
 
-# `cargo` as a command word: after any subshell or group openers and variable assignments, with or without a path.
-CARGO_WORD = r"\s*[({\s]*(?:\w+=\S*\s+)*[\"']?(?:[^\s=\"']*/)?cargo[\"']?(?=[\s;&|)]|$)"
 CARGO_BUILD = r"\bcargo\b(.*\sbuild\b|.*\s(b|rustc)(?![^\s;&|)<>]))"
 
 
@@ -126,20 +124,25 @@ def lift_substitutions(line):
     return out, lifted
 
 
-def runs_cargo_build(text):
-    """Whether one of the commands in `text` is a cargo build with `cargo` as its command word, not just text naming it."""
-    outer, lifted = lift_substitutions(text)
-    return any(re.match(CARGO_WORD, part) and re.search(CARGO_BUILD, part) for part in commands(outer)) or any(
-        runs_cargo_build(inner) for _, inner in lifted
-    )
+def mobile_build(command):
+    """Whether `command` reads as a cargo build for a mobile target."""
+    if command.lstrip().startswith("#") or not re.search(CARGO_BUILD, command):
+        return False
+    return bool(re.search(r"\s[\"']?--target[\"']?[ =]|\bcargo[)\"'`]*(\s+\+\S+)?\s+ndk\s", command))
+
+
+def runs_mobile_build(text):
+    """Whether one of the commands in `text`, a nested substitution's included, is a mobile build."""
+    return any(mobile_build(full) for _, full in all_commands(text))
 
 
 def all_commands(line):
     """Every command on a line, a command substitution's own commands included, as pairs: the command with its
     substitutions lifted out, and the same command with their text put back."""
     outer, lifted = lift_substitutions(line)
-    # A substitution that runs a cargo build is checked as its own command, so it stays lifted here.
-    back = [f"$__lifted{n}__" if runs_cargo_build(inner) else text for n, (text, inner) in enumerate(lifted)]
+    # A substitution that runs a mobile build is checked as its own command, so it stays lifted here; one that only
+    # names cargo or a target, such as `rustup which cargo` or an error message, is put back.
+    back = [f"$__lifted{n}__" if runs_mobile_build(inner) else text for n, (text, inner) in enumerate(lifted)]
     for part in commands(outer):
         yield part, re.sub(r"\$__lifted(\d+)__", lambda match: back[int(match[1])], part)
     for _, inner in lifted:
@@ -182,10 +185,8 @@ def built_profiles(script):
     # A `cargo` or `--target` spelled inside a substitution still marks a mobile build, so both are looked for in
     # the command with its substitutions put back; the profile comes from the command without them.
     for lifted, full in (pair for line in text.splitlines() for pair in all_commands(line)):
-        if full.lstrip().startswith("#") or not re.search(CARGO_BUILD, full):
-            continue
-        if not re.search(r"\s[\"']?--target[\"']?[ =]|\bcargo(\s+\+\S+)?\s+ndk\s", full):
-            continue  # a host build, only used to generate bindings
+        if not mobile_build(full):
+            continue  # not a build, or a host build only used to generate bindings
         profiles.add(profile(lifted))
     return profiles
 
