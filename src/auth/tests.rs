@@ -33,6 +33,8 @@ impl Drop for Server {
 impl Server {
     async fn new(hold_callback: bool, hold_body: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // A name, not an IP: the fixed key domain provider needs one, as does upstream's
+        // LNURL domain.
         let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
         let held = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
@@ -140,16 +142,11 @@ async fn auth_timeout_rejects_before_dispatch_and_same_provider_can_retry() {
         for hold_callback in [false, true] {
             for hold_body in [false, true] {
                 let server = Server::new(hold_callback, hold_body).await;
-                // A fixed key domain must be a name, so reach the same server as localhost.
-                let auth_url = match key_domain {
-                    Some(_) => server.url.replace("127.0.0.1", "localhost"),
-                    None => server.url.clone(),
-                };
                 let client = VssClient::new_with_lnurl_auth(
                     server.url.clone(),
                     "original-store".into(),
                     [42; 64],
-                    format!("{}/challenge", auth_url),
+                    format!("{}/challenge", server.url),
                     key_domain.clone(),
                 )
                 .await
@@ -160,7 +157,7 @@ async fn auth_timeout_rejects_before_dispatch_and_same_provider_can_retry() {
                     .await
                     .unwrap();
                 tokio::time::pause();
-                tokio::time::advance(AUTH_TIMEOUT + Duration::from_millis(1)).await;
+                tokio::time::advance(Duration::from_secs(10) + Duration::from_millis(1)).await;
                 let outcome = tokio::time::timeout(Duration::from_secs(1), attempt)
                     .await
                     .unwrap()
