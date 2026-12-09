@@ -143,7 +143,9 @@ def all_commands(line):
     substitutions lifted out, and the same command with their text put back."""
     outer, lifted = lift_substitutions(line)
     # A substitution that runs a mobile build is checked as its own command, so it stays lifted here; one that only
-    # names cargo or a target, such as `rustup which cargo` or an error message, is put back.
+    # names cargo or a target, such as `rustup which cargo`, is put back. Known limit: a substitution that prints
+    # a build-looking line (an `echo` of a cargo build with a target) counts as a build, so a real target it also
+    # supplies to the outer command stays hidden.
     back = [f"$__lifted{n}__" if runs_mobile_build(inner) else text for n, (text, inner) in enumerate(lifted)]
     for part in commands(outer):
         yield part, re.sub(r"\$__lifted(\d+)__", lambda match: back[int(match[1])], part)
