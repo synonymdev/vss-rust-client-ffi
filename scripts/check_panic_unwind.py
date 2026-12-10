@@ -131,7 +131,8 @@ def mobile_build(command):
         return False
     # `--target` as a word, quoted or in a substitution's output; `ndk` as a shell word after cargo, quoted or not,
     # unless it is an option's value. Reading a host build as a mobile one fails loudly, while missing a mobile build
-    # would let it abort unchecked.
+    # would let it abort unchecked. Not read: an `ndk` that a substitution prints or Bash's `$'...'` quoting spells,
+    # a quoted word that looks like a redirection (`'>'`), and an option's value missing from `VALUE_OPTIONS`.
     if re.search(r"(^|[\s\"'(])--target(?![\w-])", command):
         return True
     words = shell_words(command)
