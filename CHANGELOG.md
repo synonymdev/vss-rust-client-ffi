@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.27 - 2026-12-10
+
+- A delayed slot write no longer replaces a newer copy another process on the same phone wrote.
+
 ## 0.5.26 - 2026-12-09
 
 - Add `vss_put_merged` and `vss_merge_stored`: a backup write lists the stored version, downloads the stored copy unless the version alone shows this phone wrote it (the first write after an upgrade), merges it through the app's handler only when this phone hasn't seen it (told apart by the digest of the copy it last wrote, merged or restored), reads it again before writing when it downloaded one, writes at that version and retries on a conflict. Add `vss_merge_json` with Bitkit's field rules for WALLET and METADATA, and per-phone slots for what can't merge.

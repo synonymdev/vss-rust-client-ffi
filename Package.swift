@@ -3,8 +3,8 @@
 
 import PackageDescription
 
-let tag = "v0.5.27-rc1"
-let checksum = "f41b2c07f81f6fff97b3a155c58fdd8c9976ac80ec9420a84a3974a395d6441b"
+let tag = "v0.5.27"
+let checksum = "a8db340f26251bceda1966a22731824a1d8762e44590b2ec459b57ff5b5878bd"
 let url = "https://github.com/synonymdev/vss-rust-client-ffi/releases/download/\(tag)/VssRustClientFfi.xcframework.zip"
 
 let package = Package(
