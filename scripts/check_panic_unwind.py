@@ -129,25 +129,51 @@ def mobile_build(command):
     """Whether `command` reads as a cargo build for a mobile target."""
     if command.lstrip().startswith("#") or not re.search(CARGO_BUILD, command):
         return False
-    # `--target` as a word, quoted or in a substitution's output; `ndk` as a whole word after cargo, quoted or not,
-    # unless it is the value of an option such as a feature name. Reading a host build as a mobile one fails loudly,
-    # while missing a mobile build would let it abort unchecked.
+    # `--target` as a word, quoted or in a substitution's output; `ndk` as a shell word after cargo, quoted or not,
+    # unless it is an option's value. Reading a host build as a mobile one fails loudly, while missing a mobile build
+    # would let it abort unchecked.
     if re.search(r"(^|[\s\"'(])--target(?![\w-])", command):
         return True
-    cargo = re.search(r"\bcargo\b", command)
-    return any(not option_value(command[: ndk.start() + 1]) for ndk in NDK.finditer(command, cargo.end()))
+    words = shell_words(command)
+    if words is None:  # unbalanced quotes: any `ndk` after cargo counts
+        return bool(re.search(r"\bcargo\b.*[\s)\"'`][\"']?ndk[\"']?(\s|$)", command))
+    cargo = next((i for i, word in enumerate(words) if re.search(r"\bcargo\b", word)), None)
+    return cargo is not None and any(
+        word == "ndk" and not redirect_word(words[i - 1]) and not option_value(words[:i])
+        for i, word in enumerate(words)
+        if i > cargo
+    )
 
 
-NDK = re.compile(r"[\s)\"'`][\"']?ndk[\"']?(?=\s|$)")
 # Options whose value could be spelled `ndk` without naming the cargo-ndk subcommand.
-VALUE_OPTIONS = {"--features", "-F", "--target-dir", "--package", "-p"}
+VALUE_OPTIONS = {"--features", "-F", "--target-dir", "--package", "-p", "--bin", "--example", "--exclude", "--test",
+                 "--bench", "--profile"}
+
+
+def shell_words(command, whitespace_split=True):
+    """`command`'s shell words with quotes removed and operators split off, or None when its quotes don't close. By
+    default words split only at spaces and operators, so `foo,ndk` stays one word."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.commenters = ""
+        lexer.whitespace_split = whitespace_split
+        return list(lexer)
+    except ValueError:
+        return None
 
 
 def option_value(before):
-    """Whether the word that follows `before` is an option's value (`--features ndk`, `--target-dir="ndk"`), judged
-    by the word before it, quotes stripped."""
-    words = before.rstrip("\"'").split()
-    return bool(words) and words[-1].strip("\"'").removesuffix("=") in VALUE_OPTIONS
+    """Whether the word after the words `before` is an option's value (`--features ndk`, `--target-dir="ndk"`), and
+    not a redirection's target."""
+    if not before:
+        return False
+    option = before[-1].removesuffix("=")
+    return option in VALUE_OPTIONS and (len(before) < 2 or not redirect_word(before[-2]))
+
+
+def redirect_word(word):
+    """Whether `word` is a redirection operator (`>`, `2>&`, `&>>`), whose next word is a file, not an argument."""
+    return bool(re.fullmatch(r"[<>&|]*[<>][<>&|]*", word))
 
 
 @functools.cache  # each substitution is classified once, however deep it nests
@@ -181,11 +207,8 @@ def redirect(line, i):
 
 def profile(command):
     """The profile `command` builds with, from its shell words, or None when it names none."""
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.commenters = ""
-        words = list(lexer)
-    except ValueError:
+    words = shell_words(command, whitespace_split=False)
+    if words is None:
         return None
     named, release = None, False
     for word, following in zip(words, words[1:] + [None]):
