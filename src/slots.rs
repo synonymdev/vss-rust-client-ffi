@@ -4,7 +4,7 @@
 use crate::merge::{MergeStore, Stored, VssMergeError};
 use crate::{ConditionalKeyValue, VssClient, VssError};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8] = b"VSLOT1";
 const HEADER_LENGTH: usize = 6 + 8;
@@ -64,10 +64,33 @@ pub(crate) fn phone_id_of<'a>(key: &str, listed: &'a str) -> Option<&'a str> {
 }
 
 static LAST_STAMP_MS: AtomicU64 = AtomicU64::new(0);
+/// Longest wait for the wall clock to catch up with a stamp.
+const MAX_STAMP_WAIT: Duration = Duration::from_secs(1);
+
 /// The wall clock in milliseconds, but always later than the last stamp this process
 /// gave, so two writes in one millisecond or after the clock steps back keep their order.
+/// A stamp ahead of the wall clock (a burst of writes) waits until the clock reaches it, so
+/// a stamp another process on this phone takes later is never lower. After the clock steps
+/// back by more than `MAX_STAMP_WAIT`, stamps stay ahead until the clock catches up.
 pub(crate) fn now_ms() -> u64 {
-    stamp_at_least(wall_ms())
+    let stamp = stamp_at_least(wall_ms());
+    if lead_to_wait(stamp, wall_ms()).is_some() {
+        let start = std::time::Instant::now();
+        while let Some(lead) = lead_to_wait(stamp, wall_ms()) {
+            let left = MAX_STAMP_WAIT.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(lead.min(left));
+        }
+    }
+    stamp
+}
+
+/// How long a stamp waits for the wall clock: its lead, unless that is past `MAX_STAMP_WAIT`.
+fn lead_to_wait(stamp: u64, wall: u64) -> Option<Duration> {
+    let lead = Duration::from_millis(stamp.checked_sub(wall)?);
+    (!lead.is_zero() && lead <= MAX_STAMP_WAIT).then_some(lead)
 }
 
 fn wall_ms() -> u64 {
@@ -188,6 +211,23 @@ mod tests {
         );
         assert_eq!(newest([slot("b", 5), slot("a", 5)]).unwrap().phone_id, "b");
         assert_eq!(newest([slot("a", 5), slot("b", 5)]).unwrap().phone_id, "b");
+    }
+
+    #[test]
+    fn a_burst_of_stamps_never_runs_ahead_of_the_clock() {
+        for _ in 0..50 {
+            let stamp = now_ms();
+            assert!(stamp <= wall_ms(), "{stamp} is ahead of the clock");
+        }
+    }
+
+    #[test]
+    fn a_stamp_waits_only_for_a_short_lead() {
+        assert_eq!(lead_to_wait(5, 5), None);
+        assert_eq!(lead_to_wait(4, 5), None);
+        assert_eq!(lead_to_wait(7, 5), Some(Duration::from_millis(2)));
+        assert_eq!(lead_to_wait(1_005, 5), Some(MAX_STAMP_WAIT));
+        assert_eq!(lead_to_wait(1_006, 5), None);
     }
 
     #[test]
