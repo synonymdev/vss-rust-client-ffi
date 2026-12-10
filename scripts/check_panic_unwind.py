@@ -129,12 +129,25 @@ def mobile_build(command):
     """Whether `command` reads as a cargo build for a mobile target."""
     if command.lstrip().startswith("#") or not re.search(CARGO_BUILD, command):
         return False
-    # `--target` and `ndk` as words wherever they stand after cargo, quoted or in a substitution's output, but not an
-    # `ndk` feature name: reading a host build as a mobile one fails loudly, while missing a mobile build would let it
-    # abort unchecked.
-    target = r"(^|[\s\"'(])--target(?![\w-])"
-    ndk = r"\bcargo\b.*(?<!--features)(?<!-F)[\s)\"'`][\"']?ndk[\"']?(\s|$)"
-    return bool(re.search(f"{target}|{ndk}", command))
+    # `--target` as a word, quoted or in a substitution's output; `ndk` as a whole word after cargo, quoted or not,
+    # unless it is the value of an option such as a feature name. Reading a host build as a mobile one fails loudly,
+    # while missing a mobile build would let it abort unchecked.
+    if re.search(r"(^|[\s\"'(])--target(?![\w-])", command):
+        return True
+    cargo = re.search(r"\bcargo\b", command)
+    return any(not option_value(command[: ndk.start() + 1]) for ndk in NDK.finditer(command, cargo.end()))
+
+
+NDK = re.compile(r"[\s)\"'`][\"']?ndk[\"']?(?=\s|$)")
+# Options whose value could be spelled `ndk` without naming the cargo-ndk subcommand.
+VALUE_OPTIONS = {"--features", "-F", "--target-dir", "--package", "-p"}
+
+
+def option_value(before):
+    """Whether the word that follows `before` is an option's value (`--features ndk`, `--target-dir="ndk"`), judged
+    by the word before it, quotes stripped."""
+    words = before.rstrip("\"'").split()
+    return bool(words) and words[-1].strip("\"'").removesuffix("=") in VALUE_OPTIONS
 
 
 @functools.cache  # each substitution is classified once, however deep it nests

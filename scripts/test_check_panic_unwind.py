@@ -17,6 +17,14 @@ CASES = [
     ("cargo build --release", set()),  # a host build, used to generate bindings
     ("cargo build --release --target-dir out", set()),
     ("cargo build --features ndk --lib --release", set()),
+    ('cargo build --features "ndk" --lib --release', set()),
+    ("cargo build -F 'ndk' --lib --release", set()),
+    ("cargo build --features  ndk --lib --release", set()),
+    ("cargo build --target-dir ndk --lib --release", set()),
+    ('cargo build --target-dir="ndk" --lib --release', set()),
+    ("cargo build -p ndk --lib --release", set()),
+    ("cargo +review-F ndk -t arm64-v8a build --profile abort", {"abort"}),
+    ('cargo build --features "ndk" && cargo ndk -t arm64-v8a build --profile abort', {"abort"}),
     # Separators: a second build after `&&`, `||`, `;` or a pipe is read too.
     ("true && cargo build --profile abort --target x", {"abort"}),
     ("false || cargo build --profile abort --target x", {"abort"}),
