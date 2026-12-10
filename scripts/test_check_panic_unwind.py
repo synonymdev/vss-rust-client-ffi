@@ -17,6 +17,23 @@ CASES = [
     ("cargo build --release", set()),  # a host build, used to generate bindings
     ("cargo build --release --target-dir out", set()),
     ("cargo build --features ndk --lib --release", set()),
+    ('cargo build --features "ndk" --lib --release', set()),
+    ("cargo build -F 'ndk' --lib --release", set()),
+    ("cargo build --features  ndk --lib --release", set()),
+    ("cargo build --target-dir ndk --lib --release", set()),
+    ('cargo build --target-dir="ndk" --lib --release', set()),
+    ("cargo build -p ndk --lib --release", set()),
+    ('cargo build --features "foo ndk" --lib --release', set()),
+    ("cargo build --bin ndk --release", set()),
+    ("cargo 2> -p ndk -t arm64-v8a build --profile abort", {"abort"}),
+    ("cargo &>> -p ndk -t arm64-v8a build --profile abort", {"abort"}),
+    ("cargo build --release > ndk", set()),
+    ("cargo build --features foo,ndk --release", set()),
+    ("cargo build --test ndk --release", set()),
+    ('"$(cargo build --target-dir ndk --release >&2 && command -v cargo)" ndk -t arm64-v8a build --profile abort', {"abort"}),
+    ('"$(cargo build --target-dir "build-F ndk" --release >&2 && command -v cargo)" ndk -t arm64-v8a build --profile abort', {"abort"}),
+    ("cargo +review-F ndk -t arm64-v8a build --profile abort", {"abort"}),
+    ('cargo build --features "ndk" && cargo ndk -t arm64-v8a build --profile abort', {"abort"}),
     # Separators: a second build after `&&`, `||`, `;` or a pipe is read too.
     ("true && cargo build --profile abort --target x", {"abort"}),
     ("false || cargo build --profile abort --target x", {"abort"}),
@@ -32,6 +49,13 @@ CASES = [
     ('"$(rustup which cargo --toolchain stable)" ndk -t arm64-v8a build --profile abort', {"abort"}),
     ("cargo build --profile abort \"$(printf -- '--target=%s' x)\"", {"abort"}),
     ('cargo build --profile abort $(printf -- "--target\\n%s\\n" aarch64-apple-ios)', {"abort"}),
+    ('"$(echo "$(rustup which cargo)")" ndk -t arm64-v8a build --profile abort', {"abort"}),
+    ('"$(rustup which \'cargo\')" ndk -t arm64-v8a build --profile abort', {"abort"}),
+    ('"$(printf \'%s\' "$(command -v cargo)")" ndk -t arm64-v8a build --profile abort', {"abort"}),
+    ('"$(rustup which "$(printf %s cargo)" --toolchain stable)" ndk -t arm64-v8a build --profile abort', {"abort"}),
+    ('"$(command -v cargo)" "ndk" -t arm64-v8a build --profile abort', {"abort"}),
+    # The profile comes from the command without its substitutions.
+    ("cargo build --target x $(echo --release)", {None}),
     # A substitution in the profile name stays unresolved, so the check asks for an update.
     ("cargo build --profile $(echo abort)1 --target x", {"$"}),
     # Literal text that looks like a placeholder.
