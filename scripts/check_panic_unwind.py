@@ -129,7 +129,12 @@ def mobile_build(command):
     """Whether `command` reads as a cargo build for a mobile target."""
     if command.lstrip().startswith("#") or not re.search(CARGO_BUILD, command):
         return False
-    return bool(re.search(r"\s[\"']?--target[\"']?[ =]|\bcargo[)\"'`]*(\s+\+\S+)?\s+ndk\s", command))
+    # `--target` wherever it stands, a substitution's output included, and `ndk` as cargo's subcommand, also after a
+    # cargo resolved by a substitution: reading a host build as a mobile one fails loudly, while missing a mobile build
+    # would let it abort unchecked.
+    target = r"(^|[\s\"'(])--target(?![\w-])"
+    ndk = r"\bcargo\b((\s[^)]*)?\))?[\"'`]*(\s+\+\S+)?\s+ndk(\s|$)"
+    return bool(re.search(f"{target}|{ndk}", command))
 
 
 @functools.cache  # each substitution is classified once, however deep it nests
@@ -148,7 +153,8 @@ def all_commands(line):
     # supplies to the outer command stays hidden.
     back = [f"$__lifted{n}__" if runs_mobile_build(inner) else text for n, (text, inner) in enumerate(lifted)]
     for part in commands(outer):
-        yield part, re.sub(r"\$__lifted(\d+)__", lambda match: back[int(match[1])], part)
+        # Text that only looks like a placeholder, with no substitution of that number, stays as written.
+        yield part, re.sub(r"\$__lifted(\d{1,9})__", lambda m: back[int(m[1])] if int(m[1]) < len(back) else m[0], part)
     for _, inner in lifted:
         yield from all_commands(inner)
 
@@ -195,29 +201,34 @@ def built_profiles(script):
     return profiles
 
 
-profiles = tomllib.loads(Path("Cargo.toml").read_text()).get("profile", {})
-errors = []
-for script in MOBILE_BUILD_SCRIPTS:
-    names = built_profiles(script)
-    if not names:
-        errors.append(f"{script}: no mobile build found, update this check")
-    for name in sorted(names, key=str):
-        if name is None:
-            errors.append(f"{script}: a mobile build without `--release` or `--profile`, update this check")
-            continue
-        if not re.fullmatch(r"[\w-]+", name):
-            errors.append(f"{script}: cannot resolve `--profile {name}`, update this check")
-            continue
-        strategy = panic_strategy(profiles, name)
-        print(f"{script}: profile {name}: panic = {strategy}")
-        if strategy != "unwind":
-            errors.append(f"Cargo.toml: profile {name} must unwind, not {strategy}")
-for source in MOBILE_BUILD_SCRIPTS + OTHER_SOURCES:
-    path = Path(source)
-    if path.is_file():
-        if ".cargo/config" in source and "include" in tomllib.loads(path.read_text()):
-            errors.append(f"{source}: included config files are not checked")
-        for number, line in enumerate(path.read_text().splitlines(), 1):
-            if not line.lstrip().startswith("#") and ABORT.search(line):
-                errors.append(f"{source}:{number}: overrides the panic strategy: {line.strip()}")
-sys.exit("\n".join(dict.fromkeys(errors)) or None)
+def main():
+    profiles = tomllib.loads(Path("Cargo.toml").read_text()).get("profile", {})
+    errors = []
+    for script in MOBILE_BUILD_SCRIPTS:
+        names = built_profiles(script)
+        if not names:
+            errors.append(f"{script}: no mobile build found, update this check")
+        for name in sorted(names, key=str):
+            if name is None:
+                errors.append(f"{script}: a mobile build without `--release` or `--profile`, update this check")
+                continue
+            if not re.fullmatch(r"[\w-]+", name):
+                errors.append(f"{script}: cannot resolve `--profile {name}`, update this check")
+                continue
+            strategy = panic_strategy(profiles, name)
+            print(f"{script}: profile {name}: panic = {strategy}")
+            if strategy != "unwind":
+                errors.append(f"Cargo.toml: profile {name} must unwind, not {strategy}")
+    for source in MOBILE_BUILD_SCRIPTS + OTHER_SOURCES:
+        path = Path(source)
+        if path.is_file():
+            if ".cargo/config" in source and "include" in tomllib.loads(path.read_text()):
+                errors.append(f"{source}: included config files are not checked")
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                if not line.lstrip().startswith("#") and ABORT.search(line):
+                    errors.append(f"{source}:{number}: overrides the panic strategy: {line.strip()}")
+    sys.exit("\n".join(dict.fromkeys(errors)) or None)
+
+
+if __name__ == "__main__":
+    main()
