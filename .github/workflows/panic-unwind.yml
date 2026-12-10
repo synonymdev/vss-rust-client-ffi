@@ -16,4 +16,5 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - run: python3 scripts/test_check_panic_unwind.py
       - run: python3 scripts/check_panic_unwind.py

@@ -5,6 +5,7 @@ UniFFI turns a Rust panic into a Kotlin or Swift error only when the library unw
 Needs Python 3.11+ for `tomllib`.
 """
 
+import functools
 import re
 import shlex
 import sys
@@ -63,6 +64,9 @@ def commands(line):
     return parts + [part]
 
 
+CARGO_BUILD = r"\bcargo\b(.*\sbuild\b|.*\s(b|rustc)(?![^\s;&|)<>]))"
+
+
 def substitution_end(line, i):
     """The index just past the `$(...)` or backtick command substitution that starts at `i`."""
     if line[i] == "`":
@@ -96,8 +100,9 @@ def substitution_end(line, i):
 
 
 def lift_substitutions(line):
-    """`line` with each command substitution replaced by one plain word, and the substitutions' contents."""
-    out, inner, quote, word_start, i = "", [], None, True, 0
+    """`line` with each command substitution replaced by a numbered placeholder word, and each substitution's
+    original text and contents."""
+    out, lifted, quote, word_start, i = "", [], None, True, 0
     while i < len(line):
         char = line[i]
         if char == "\\" and quote != "'":
@@ -107,9 +112,9 @@ def lift_substitutions(line):
             break  # a comment: its text is never run
         if quote != "'" and (line.startswith("$(", i) or char == "`"):
             end = substitution_end(line, i)
-            inner.append(line[i + (1 if char == "`" else 2) : end - 1])
-            # `$_` stands in for the output: no flag, and no profile name it could pass as.
-            out, word_start, i = out + "$_", False, end
+            lifted.append((line[i:end], line[i + (1 if char == "`" else 2) : end - 1]))
+            # The placeholder stands in for the output: no flag, and no profile name it could pass as.
+            out, word_start, i = out + f"$__lifted{len(lifted) - 1}__", False, end
             continue
         if quote:
             quote = None if char == quote else quote
@@ -117,15 +122,41 @@ def lift_substitutions(line):
             quote = char
         out, i = out + char, i + 1
         word_start = not quote and (char.isspace() or char in ";|&()")
-    return out, inner
+    return out, lifted
+
+
+def mobile_build(command):
+    """Whether `command` reads as a cargo build for a mobile target."""
+    if command.lstrip().startswith("#") or not re.search(CARGO_BUILD, command):
+        return False
+    # `--target` wherever it stands, a substitution's output included, and `ndk` as cargo's subcommand, also after a
+    # cargo resolved by a substitution: reading a host build as a mobile one fails loudly, while missing a mobile build
+    # would let it abort unchecked.
+    target = r"(^|[\s\"'(])--target(?![\w-])"
+    ndk = r"\bcargo\b((\s[^)]*)?\))?[\"'`]*(\s+\+\S+)?\s+ndk(\s|$)"
+    return bool(re.search(f"{target}|{ndk}", command))
+
+
+@functools.cache  # each substitution is classified once, however deep it nests
+def runs_mobile_build(text):
+    """Whether one of the commands in `text`, a nested substitution's included, is a mobile build."""
+    return any(mobile_build(full) for _, full in all_commands(text))
 
 
 def all_commands(line):
-    """Every command on a line, a command substitution's own commands included, each without the substitutions."""
-    outer, inner = lift_substitutions(line)
-    yield from commands(outer)
-    for text in inner:
-        yield from all_commands(text)
+    """Every command on a line, a command substitution's own commands included, as pairs: the command with its
+    substitutions lifted out, and the same command with their text put back."""
+    outer, lifted = lift_substitutions(line)
+    # A substitution that runs a mobile build is checked as its own command, so it stays lifted here; one that only
+    # names cargo or a target, such as `rustup which cargo`, is put back. Known limit: a substitution that prints
+    # a build-looking line (an `echo` of a cargo build with a target) counts as a build, so a real target it also
+    # supplies to the outer command stays hidden.
+    back = [f"$__lifted{n}__" if runs_mobile_build(inner) else text for n, (text, inner) in enumerate(lifted)]
+    for part in commands(outer):
+        # Text that only looks like a placeholder, with no substitution of that number, stays as written.
+        yield part, re.sub(r"\$__lifted(\d{1,9})__", lambda m: back[int(m[1])] if int(m[1]) < len(back) else m[0], part)
+    for _, inner in lifted:
+        yield from all_commands(inner)
 
 
 def redirect(line, i):
@@ -161,39 +192,43 @@ def built_profiles(script):
     text = text.replace("\\\n", " ")
     profiles = set()
     # Each command on a line, so a second build joined by `&&`, `||`, `;` or a pipe, or run in `$(...)`, is read too.
-    lines = (part for line in text.splitlines() for part in all_commands(line))
-    for line in lines:
-        if line.lstrip().startswith("#") or not re.search(r"\bcargo\b(.*\sbuild\b|.*\s(b|rustc)(?![^\s;&|)<>]))", line):
-            continue
-        if not re.search(r"\s[\"']?--target[\"']?[ =]|\bcargo(\s+\+\S+)?\s+ndk\s", line):
-            continue  # a host build, only used to generate bindings
-        profiles.add(profile(line))
+    # A `cargo` or `--target` spelled inside a substitution still marks a mobile build, so both are looked for in
+    # the command with its substitutions put back; the profile comes from the command without them.
+    for lifted, full in (pair for line in text.splitlines() for pair in all_commands(line)):
+        if not mobile_build(full):
+            continue  # not a build, or a host build only used to generate bindings
+        profiles.add(profile(lifted))
     return profiles
 
 
-profiles = tomllib.loads(Path("Cargo.toml").read_text()).get("profile", {})
-errors = []
-for script in MOBILE_BUILD_SCRIPTS:
-    names = built_profiles(script)
-    if not names:
-        errors.append(f"{script}: no mobile build found, update this check")
-    for name in sorted(names, key=str):
-        if name is None:
-            errors.append(f"{script}: a mobile build without `--release` or `--profile`, update this check")
-            continue
-        if not re.fullmatch(r"[\w-]+", name):
-            errors.append(f"{script}: cannot resolve `--profile {name}`, update this check")
-            continue
-        strategy = panic_strategy(profiles, name)
-        print(f"{script}: profile {name}: panic = {strategy}")
-        if strategy != "unwind":
-            errors.append(f"Cargo.toml: profile {name} must unwind, not {strategy}")
-for source in MOBILE_BUILD_SCRIPTS + OTHER_SOURCES:
-    path = Path(source)
-    if path.is_file():
-        if ".cargo/config" in source and "include" in tomllib.loads(path.read_text()):
-            errors.append(f"{source}: included config files are not checked")
-        for number, line in enumerate(path.read_text().splitlines(), 1):
-            if not line.lstrip().startswith("#") and ABORT.search(line):
-                errors.append(f"{source}:{number}: overrides the panic strategy: {line.strip()}")
-sys.exit("\n".join(dict.fromkeys(errors)) or None)
+def main():
+    profiles = tomllib.loads(Path("Cargo.toml").read_text()).get("profile", {})
+    errors = []
+    for script in MOBILE_BUILD_SCRIPTS:
+        names = built_profiles(script)
+        if not names:
+            errors.append(f"{script}: no mobile build found, update this check")
+        for name in sorted(names, key=str):
+            if name is None:
+                errors.append(f"{script}: a mobile build without `--release` or `--profile`, update this check")
+                continue
+            if not re.fullmatch(r"[\w-]+", name):
+                errors.append(f"{script}: cannot resolve `--profile {name}`, update this check")
+                continue
+            strategy = panic_strategy(profiles, name)
+            print(f"{script}: profile {name}: panic = {strategy}")
+            if strategy != "unwind":
+                errors.append(f"Cargo.toml: profile {name} must unwind, not {strategy}")
+    for source in MOBILE_BUILD_SCRIPTS + OTHER_SOURCES:
+        path = Path(source)
+        if path.is_file():
+            if ".cargo/config" in source and "include" in tomllib.loads(path.read_text()):
+                errors.append(f"{source}: included config files are not checked")
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                if not line.lstrip().startswith("#") and ABORT.search(line):
+                    errors.append(f"{source}:{number}: overrides the panic strategy: {line.strip()}")
+    sys.exit("\n".join(dict.fromkeys(errors)) or None)
+
+
+if __name__ == "__main__":
+    main()
