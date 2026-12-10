@@ -2,7 +2,7 @@
 
 ## 0.5.27 - 2026-12-10
 
-- A delayed slot write no longer replaces a newer copy another process on the same phone wrote.
+- A delayed slot write no longer replaces a newer copy another process on the same phone wrote, unless the two stamped it in the same millisecond or the clock was just set back by more than 1 s.
 
 ## 0.5.26 - 2026-12-09
 
