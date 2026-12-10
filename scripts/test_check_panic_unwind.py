@@ -32,6 +32,13 @@ CASES = [
     ('"$(rustup which cargo --toolchain stable)" ndk -t arm64-v8a build --profile abort', {"abort"}),
     ("cargo build --profile abort \"$(printf -- '--target=%s' x)\"", {"abort"}),
     ('cargo build --profile abort $(printf -- "--target\\n%s\\n" aarch64-apple-ios)', {"abort"}),
+    ('"$(echo "$(rustup which cargo)")" ndk -t arm64-v8a build --profile abort', {"abort"}),
+    ('"$(rustup which \'cargo\')" ndk -t arm64-v8a build --profile abort', {"abort"}),
+    ('"$(printf \'%s\' "$(command -v cargo)")" ndk -t arm64-v8a build --profile abort', {"abort"}),
+    ('"$(rustup which "$(printf %s cargo)" --toolchain stable)" ndk -t arm64-v8a build --profile abort', {"abort"}),
+    ('"$(command -v cargo)" "ndk" -t arm64-v8a build --profile abort', {"abort"}),
+    # The profile comes from the command without its substitutions.
+    ("cargo build --target x $(echo --release)", {None}),
     # A substitution in the profile name stays unresolved, so the check asks for an update.
     ("cargo build --profile $(echo abort)1 --target x", {"$"}),
     # Literal text that looks like a placeholder.

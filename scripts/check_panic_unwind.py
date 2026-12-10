@@ -129,11 +129,11 @@ def mobile_build(command):
     """Whether `command` reads as a cargo build for a mobile target."""
     if command.lstrip().startswith("#") or not re.search(CARGO_BUILD, command):
         return False
-    # `--target` wherever it stands, a substitution's output included, and `ndk` as cargo's subcommand, also after a
-    # cargo resolved by a substitution: reading a host build as a mobile one fails loudly, while missing a mobile build
-    # would let it abort unchecked.
+    # `--target` and `ndk` as words wherever they stand after cargo, quoted or in a substitution's output, but not an
+    # `ndk` feature name: reading a host build as a mobile one fails loudly, while missing a mobile build would let it
+    # abort unchecked.
     target = r"(^|[\s\"'(])--target(?![\w-])"
-    ndk = r"\bcargo\b((\s[^)]*)?\))?[\"'`]*(\s+\+\S+)?\s+ndk(\s|$)"
+    ndk = r"\bcargo\b.*(?<!--features)(?<!-F)[\s)\"'`][\"']?ndk[\"']?(\s|$)"
     return bool(re.search(f"{target}|{ndk}", command))
 
 
