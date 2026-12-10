@@ -44,6 +44,7 @@ android {
 dependencies {
     implementation("net.java.dev.jna:jna:5.17.0@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
+    implementation("androidx.annotation:annotation:1.9.1")
 }
 
 val androidNativeAbis = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")

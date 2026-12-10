@@ -1,4 +1,7 @@
-use crate::{ConditionalKeyValue, ConditionalWriteError, KeyVersion, VssClient, VssError};
+use crate::{
+    merge::VssMergeError, ConditionalKeyValue, ConditionalWriteError, KeyVersion, VssClient,
+    VssError,
+};
 use prost::Message;
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use vss_client_ng::{
@@ -39,6 +42,14 @@ impl VssClient {
         &self,
         items: Vec<ConditionalKeyValue>,
     ) -> Result<Vec<KeyVersion>, ConditionalWriteError> {
+        self.send_conditional(items, classify).await
+    }
+
+    pub(crate) async fn send_conditional<E: From<ConditionalWriteError>>(
+        &self,
+        items: Vec<ConditionalKeyValue>,
+        classify: fn(ExternalError) -> E,
+    ) -> Result<Vec<KeyVersion>, E> {
         validate(&items)?;
         let request = self.conditional_request(&items);
         self.conditional_inner
@@ -111,6 +122,17 @@ fn classify(error: ExternalError) -> ConditionalWriteError {
             ConditionalWriteError::Rejected
         }
         _ => ConditionalWriteError::OutcomeUnknown,
+    }
+}
+
+/// A merge or slot write retries an auth failure, often the auth host being down for
+/// now; nothing was written.
+pub(crate) fn classify_merge_write(error: ExternalError) -> VssMergeError {
+    match error {
+        ExternalError::AuthError(details) => VssMergeError::Unavailable {
+            error_details: format!("Authentication error: {details}"),
+        },
+        other => classify(other).into(),
     }
 }
 
