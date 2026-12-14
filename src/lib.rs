@@ -47,11 +47,12 @@ macro_rules! execute_async {
             $async_block.await
         } else {
             // Normal case - use our runtime
-            let rt = ensure_runtime();
+            let rt = $crate::ensure_runtime();
             rt.block_on($async_block)
         }
     }};
 }
+pub(crate) use execute_async;
 
 fn ensure_runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {

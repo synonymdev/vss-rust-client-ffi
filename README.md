@@ -434,7 +434,7 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 - [vss-client-ng](https://crates.io/crates/vss-client-ng) - The underlying Rust client library
 - [UniFFI](https://mozilla.github.io/uniffi-rs/) - The FFI binding generator
 
-### Retained backup read session (Rust source preparation)
+### Retained backup read session (exported)
 
 `BackupReadSession` constructs the app and dedicated LDK clients from one full
 wallet seed and one endpoint/store/auth configuration. It preserves the truncated
@@ -459,11 +459,17 @@ physical principal identity, and sequential reads do not prove a coherent archiv
 App lifecycle drains, authoritative principal mapping, old-reader/writer exclusion
 and conditional migration remain separate prerequisites.
 
-These types and methods have no UniFFI export. Like the earlier receipt primitive,
-they are in-crate Rust source preparation: this package still emits only static
-and dynamic libraries, not a downstream Cargo `rlib`. Released Swift/Kotlin
-interfaces, binary tags and checksums are unchanged. No migration or writer is
-activated by creating or reading a session. Do not log observations or plaintext.
+The session is exported through UniFFI as the `BackupReadSession` object: an async
+constructor taking the base URL, store ID, LNURL-auth URL and the 64-byte BIP39 seed,
+`revoke()`, async `read(target, maxResponseBytes)` and `receipt(observation)`.
+Observations stay opaque `BackupReadObservation` objects, so the owner and
+revocation checks keep running in Rust; only `receipt` returns a value
+(`VssReadReceipt`). No migration or writer is activated by creating or reading a
+session. Do not log observations or plaintext.
+
+Like the library's other calls, each exported async call runs on the library's own
+runtime until it finishes or reaches its deadline: cancelling the Swift task or
+Kotlin coroutine does not stop it. Call `revoke()` to end a session's pending reads.
 
 
 ### Original-wallet migration status (Rust source preparation)
