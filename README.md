@@ -459,8 +459,9 @@ physical principal identity, and sequential reads do not prove a coherent archiv
 App lifecycle drains, authoritative principal mapping, old-reader/writer exclusion
 and conditional migration remain separate prerequisites.
 
-The session is exported through UniFFI as the `BackupReadSession` object: an async
-constructor taking the base URL, store ID, LNURL-auth URL and the 64-byte BIP39 seed,
+The session is exported through UniFFI as the `BackupReadSession` object: the async
+`connect` constructor (`BackupReadSession.connect(...)` in Swift and Kotlin) taking
+the base URL, store ID, LNURL-auth URL and the 64-byte BIP39 seed,
 `revoke()`, async `read(target, maxResponseBytes)` and `receipt(observation)`.
 Observations stay opaque `BackupReadObservation` objects, so the owner and
 revocation checks keep running in Rust; only `receipt` returns a value

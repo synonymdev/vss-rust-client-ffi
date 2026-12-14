@@ -6,8 +6,9 @@ use super::*;
 
 #[uniffi::export]
 impl BackupReadSession {
-    /// Builds both original-domain clients from the 64-byte BIP39 seed.
-    #[uniffi::constructor(name = "new")]
+    /// Builds both original-domain clients from the 64-byte BIP39 seed. Named
+    /// `connect`, not `new`: Kotlin bindings drop an async primary constructor.
+    #[uniffi::constructor(name = "connect")]
     pub async fn ffi_new(
         base_url: String,
         store_id: String,
