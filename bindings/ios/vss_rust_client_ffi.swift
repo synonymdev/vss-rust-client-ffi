@@ -732,26 +732,7 @@ open class BackupReadSession: BackupReadSessionProtocol, @unchecked Sendable {
     public func uniffiClonePointer() -> UnsafeMutableRawPointer {
         return try! rustCall { uniffi_vss_rust_client_ffi_fn_clone_backupreadsession(self.pointer, $0) }
     }
-    /**
-     * Builds both original-domain clients from the 64-byte BIP39 seed.
-     */
-public convenience init(baseUrl: String, storeId: String, lnurlAuthServerUrl: String, seed: Data)async throws  {
-    let pointer =
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_vss_rust_client_ffi_fn_constructor_backupreadsession_new(FfiConverterString.lower(baseUrl),FfiConverterString.lower(storeId),FfiConverterString.lower(lnurlAuthServerUrl),FfiConverterData.lower(seed)
-                )
-            },
-            pollFunc: ffi_vss_rust_client_ffi_rust_future_poll_pointer,
-            completeFunc: ffi_vss_rust_client_ffi_rust_future_complete_pointer,
-            freeFunc: ffi_vss_rust_client_ffi_rust_future_free_pointer,
-            liftFunc: FfiConverterTypeBackupReadSession_lift,
-            errorHandler: FfiConverterTypeBackupReadError_lift
-        )
-
-        .uniffiClonePointer()
-    self.init(unsafeFromRawPointer: pointer)
-}
+    // No primary constructor declared for this class.
 
     deinit {
         guard let pointer = pointer else {
@@ -761,6 +742,25 @@ public convenience init(baseUrl: String, storeId: String, lnurlAuthServerUrl: St
         try! rustCall { uniffi_vss_rust_client_ffi_fn_free_backupreadsession(pointer, $0) }
     }
 
+
+    /**
+     * Builds both original-domain clients from the 64-byte BIP39 seed. Named
+     * `connect`, not `new`: Kotlin bindings drop an async primary constructor.
+     */
+public static func connect(baseUrl: String, storeId: String, lnurlAuthServerUrl: String, seed: Data)async throws  -> BackupReadSession  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_vss_rust_client_ffi_fn_constructor_backupreadsession_connect(FfiConverterString.lower(baseUrl),FfiConverterString.lower(storeId),FfiConverterString.lower(lnurlAuthServerUrl),FfiConverterData.lower(seed)
+                )
+            },
+            pollFunc: ffi_vss_rust_client_ffi_rust_future_poll_pointer,
+            completeFunc: ffi_vss_rust_client_ffi_rust_future_complete_pointer,
+            freeFunc: ffi_vss_rust_client_ffi_rust_future_free_pointer,
+            liftFunc: FfiConverterTypeBackupReadSession_lift,
+            errorHandler: FfiConverterTypeBackupReadError_lift
+        )
+}
 
 
 
@@ -4209,7 +4209,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vss_rust_client_ffi_checksum_method_backupreadsession_revoke() != 8428) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_vss_rust_client_ffi_checksum_constructor_backupreadsession_new() != 27705) {
+    if (uniffi_vss_rust_client_ffi_checksum_constructor_backupreadsession_connect() != 528) {
         return InitializationResult.apiChecksumMismatch
     }
 
