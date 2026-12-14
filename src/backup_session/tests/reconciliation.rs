@@ -589,3 +589,65 @@ async fn continuation_observer_detects_an_explicitly_scheduled_status_read() {
     read.await.unwrap().unwrap();
     assert_eq!(fixture.status_requests.lock().await.len(), 1);
 }
+
+#[tokio::test]
+async fn exported_calls_carry_committed_status_components_and_outcome() {
+    let (fixture, session, prepared) = prepared_fixture(false).await;
+    let session = Arc::new(session);
+    let prepared = Arc::new(prepared);
+    let info = session
+        .ffi_prepared_migration(Arc::clone(&prepared))
+        .unwrap();
+    let app_store = info
+        .stores
+        .iter()
+        .find(|s| s.domains.contains(&BackupDomain::App))
+        .unwrap();
+    assert_eq!(app_store.objects.len(), 2);
+    assert!(app_store
+        .objects
+        .iter()
+        .all(|o| o.ciphertext_sha256.len() == 64));
+
+    let states = receipts(&session, &prepared);
+    queue(&fixture, &states).await;
+    assert_eq!(
+        Arc::clone(&session)
+            .ffi_reconcile_migration(Arc::clone(&prepared))
+            .await
+            .unwrap(),
+        MigrationReconciliation::ObservedCommitted
+    );
+
+    queue(&fixture, &states).await;
+    let observation = Arc::clone(&session)
+        .ffi_read_migration_state(BackupDomain::App)
+        .await
+        .unwrap();
+    match session.ffi_migration_state(observation).unwrap().policy {
+        MigrationPolicyInfo::Committed {
+            migration_id,
+            proposal_sha256,
+            objects,
+            initial_head,
+            archive,
+        } => {
+            assert_eq!(migration_id, info.migration_id);
+            assert_eq!(proposal_sha256, info.proposal_sha256);
+            let mut keys: Vec<_> = objects.iter().map(|o| o.key.clone()).collect();
+            keys.sort();
+            let mut expected: Vec<_> = app_store.objects.iter().map(|o| o.key.clone()).collect();
+            expected.sort();
+            assert_eq!(keys, expected);
+            assert_eq!(
+                initial_head.unwrap().key,
+                app_store.initial_head.as_ref().unwrap().key
+            );
+            assert_eq!(
+                archive.unwrap().ciphertext_sha256,
+                app_store.archive.as_ref().unwrap().ciphertext_sha256
+            );
+        }
+        MigrationPolicyInfo::Legacy => panic!("expected the committed status"),
+    }
+}

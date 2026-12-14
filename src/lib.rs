@@ -12,9 +12,12 @@ mod types;
 
 pub use backup_session::{
     BackupDomain, BackupReadConfig, BackupReadError, BackupReadObservation, BackupReadSession,
-    BackupReadTarget, MigrationHeadInput, MigrationObservation, MigrationPreparation,
-    MigrationPreparationError, MigrationReconciliation, MigrationReconciliationError,
-    PreparedMigration, PreparedMigrationContent, PreparedMigrationHead, PreparedMigrationStore,
+    BackupReadTarget, MigrationArchiveInfo, MigrationHeadInput, MigrationObjectInfo,
+    MigrationObservation, MigrationPolicyInfo, MigrationPreparation, MigrationPreparationError,
+    MigrationPreparationInput, MigrationReconciliation, MigrationReconciliationError,
+    MigrationStateInfo, PreparedMigration, PreparedMigrationContent, PreparedMigrationHead,
+    PreparedMigrationHeadInfo, PreparedMigrationInfo, PreparedMigrationStore,
+    PreparedMigrationStoreInfo,
 };
 pub use errors::*;
 pub use implementation::{derive_vss_store_id, VssClient};

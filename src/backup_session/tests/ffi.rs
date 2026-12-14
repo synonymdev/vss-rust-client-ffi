@@ -55,3 +55,86 @@ async fn exported_session_refuses_a_seed_that_is_not_64_bytes() {
     }
     assert!(fixture.auth_keys.lock().await.is_empty());
 }
+
+#[tokio::test]
+async fn exported_migration_flow_prepares_and_reconciles_through_the_session() {
+    let fixture = Fixture::new().await;
+    let session = ffi_session(&fixture, vec![42; 64]).await.unwrap();
+    fixture.app_object(&session).await;
+    let app_status = Arc::clone(&session)
+        .ffi_read_migration_state(BackupDomain::App)
+        .await
+        .unwrap();
+    let ldk_status = Arc::clone(&session)
+        .ffi_read_migration_state(BackupDomain::Ldk)
+        .await
+        .unwrap();
+    let state = session
+        .ffi_migration_state(Arc::clone(&app_status))
+        .unwrap();
+    assert!(matches!(state.policy, MigrationPolicyInfo::Legacy));
+    assert_eq!(state.store_id, "owned-store");
+    let archive = Arc::clone(&session).ffi_read(app(), 4096).await.unwrap();
+
+    let input = |id: &str| MigrationPreparationInput {
+        migration_id: id.into(),
+        app_status: Arc::clone(&app_status),
+        ldk_status: Arc::clone(&ldk_status),
+        archive: Arc::clone(&archive),
+        initial_head_key: "backup/head/v1".into(),
+        initial_head_value: b"complete snapshot".to_vec(),
+        components: Vec::new(),
+    };
+    assert!(matches!(
+        session.ffi_prepare_migration(input("not-a-uuid")),
+        Err(MigrationPreparationError::InvalidInput(_))
+    ));
+    let prepared = session
+        .ffi_prepare_migration(input("9b1b6d9f-4a9e-40ca-8e77-c1d8e6dd48fb"))
+        .unwrap();
+    let info = session
+        .ffi_prepared_migration(Arc::clone(&prepared))
+        .unwrap();
+    assert_eq!(info.migration_id, "9b1b6d9f-4a9e-40ca-8e77-c1d8e6dd48fb");
+    assert_eq!(info.proposal_sha256.len(), 64);
+    let app_store = info
+        .stores
+        .iter()
+        .find(|s| s.domains.contains(&BackupDomain::App))
+        .unwrap();
+    // The head is stored under the original app key's obfuscated name, encrypted.
+    let head = app_store.initial_head.as_ref().unwrap();
+    assert_eq!(head.key, session.app.build_key("backup/head/v1"));
+    assert!(!head.encrypted_value.is_empty());
+    assert_eq!(
+        app_store
+            .archive
+            .as_ref()
+            .unwrap()
+            .ciphertext_sha256
+            .as_ref()
+            .unwrap()
+            .len(),
+        64
+    );
+
+    let other = ffi_session(&fixture, vec![42; 64]).await.unwrap();
+    assert!(matches!(
+        other.ffi_prepared_migration(Arc::clone(&prepared)),
+        Err(MigrationPreparationError::Ownership(
+            BackupReadError::DifferentOwner
+        ))
+    ));
+    assert_eq!(
+        Arc::clone(&session)
+            .ffi_reconcile_migration(Arc::clone(&prepared))
+            .await
+            .unwrap(),
+        MigrationReconciliation::ObservedUncommitted
+    );
+    // Reconciliation reads leave preparation from the earlier statuses stale.
+    assert!(matches!(
+        session.ffi_prepared_migration(prepared),
+        Err(MigrationPreparationError::StalePolicy)
+    ));
+}

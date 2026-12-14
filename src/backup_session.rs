@@ -6,6 +6,11 @@ use tokio::sync::watch;
 
 mod ffi;
 mod preparation;
+pub use ffi::{
+    MigrationArchiveInfo, MigrationObjectInfo, MigrationPolicyInfo, MigrationPreparationInput,
+    MigrationStateInfo, PreparedMigrationHeadInfo, PreparedMigrationInfo,
+    PreparedMigrationStoreInfo,
+};
 pub use preparation::{
     MigrationHeadInput, MigrationPreparation, MigrationPreparationError, MigrationReconciliation,
     MigrationReconciliationError, PreparedMigration, PreparedMigrationContent,
@@ -52,6 +57,7 @@ pub enum BackupDomain {
 
 /// Server-reported policy bound to one original session and credential domain.
 /// Not serializable or Debug; it carries physical storage identity, not authority.
+#[derive(uniffi::Object)]
 pub struct MigrationObservation {
     owner: Arc<watch::Sender<bool>>,
     revision: Arc<()>,

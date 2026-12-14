@@ -5,17 +5,20 @@ use crate::CommittedMigration;
 
 /// Observations from two sequential reads, never an atomic snapshot or permission
 /// to activate/replay a migration. Even `ObservedUncommitted` may already be stale.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum MigrationReconciliation {
     ObservedCommitted,
     ObservedUncommitted,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
 pub enum MigrationReconciliationError {
     #[error(transparent)]
     Ownership(#[from] BackupReadError),
-    #[error("Migration status could not be read through the original {domain:?} provider")]
+    #[error(
+        "Migration status could not be read through the original {domain:?} provider: {source}"
+    )]
     Read {
         domain: BackupDomain,
         #[source]

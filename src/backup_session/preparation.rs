@@ -31,7 +31,8 @@ pub struct MigrationPreparation<'a> {
     pub components: &'a [&'a BackupReadObservation],
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
 pub enum MigrationPreparationError {
     #[error(transparent)]
     Ownership(#[from] BackupReadError),
@@ -47,6 +48,7 @@ pub enum MigrationPreparationError {
 /// No serialization, Debug, credentials, automatic replay or activation method.
 /// Access through the owning session; a new status read invalidates access even if
 /// that read fails or returns the same policy. Revocation cannot retract copied data.
+#[derive(uniffi::Object)]
 pub struct PreparedMigration {
     owner: Arc<watch::Sender<bool>>,
     revisions: [Arc<()>; 2],
