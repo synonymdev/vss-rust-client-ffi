@@ -78,12 +78,11 @@ log the receipt or its plaintext. Replacing or shutting down the global client
 does not retarget or necessarily cancel an in-flight read. No backup format,
 reader/writer fence, or app activation is enabled by this API.
 
-This operation and its record are not exported through UniFFI. The checked-in
-Swift package and regenerated interfaces continue to match the released API.
-Swift/Kotlin availability requires a coordinated SDK release that adds the exports,
-regenerates the interfaces, and publishes their matching native binaries. The
-crate currently produces static and dynamic libraries, not a Rust dependency
-library; this is a Rust source API, not a new distributed SDK entry point.
+`vss_get_with_receipt` stays a Rust source API, not exported through UniFFI.
+The apps read through the exported `BackupReadSession` below.
+
+The checked-in Swift interface is ahead of the binary `Package.swift` pins until
+the next release publishes binaries with these exports.
 
 ### Swift (iOS)
 
@@ -462,16 +461,21 @@ and conditional migration remain separate prerequisites.
 The session is exported through UniFFI as the `BackupReadSession` object: the async
 `connect` constructor (`BackupReadSession.connect(...)` in Swift and Kotlin) taking
 the base URL, store ID, LNURL-auth URL and the 64-byte BIP39 seed,
-`revoke()`, async `read(target, maxResponseBytes)` and `receipt(observation)`.
-Observations stay opaque `BackupReadObservation` objects, so the owner and
-revocation checks keep running in Rust; only `receipt` returns a value
-(`VssReadReceipt`). No migration or writer is activated by creating or reading a
-session. Do not log observations or plaintext.
+`revoke()` and async `read(target, maxResponseBytes)`. Observations stay opaque
+`BackupReadObservation` objects, so the revocation check keeps running in Rust.
+On an observation, `details()` returns what was read (`BackupReadDetails`, with no
+plaintext, so printing it exposes nothing) and `value()` returns the plaintext;
+both return nothing for an explicit missing key and fail once its session is
+revoked. No migration or writer is activated by creating or reading a session.
+Do not log observations or plaintext.
 
-Like the library's other calls, each exported async call runs on the library's own
-runtime until it finishes or reaches its deadline: cancelling the Swift task or
-Kotlin coroutine does not stop it. Call `revoke()` to end a session's pending reads.
-
+- `read` blocks its calling thread until it finishes, for up to ten seconds. On
+  Kotlin, call it from `Dispatchers.IO`.
+- `revoke()` ends pending reads only when called from a thread those reads are
+  not blocking.
+- Like the library's other calls, cancelling the Swift task or Kotlin coroutine
+  does not stop a call, and a cancelled Kotlin `connect` or `read` can keep its
+  native result in memory. Call `revoke()` to end a session's pending reads.
 
 ### Original-wallet migration status (Rust source preparation)
 

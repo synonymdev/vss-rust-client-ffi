@@ -3,6 +3,7 @@
 //! into Swift and Kotlin as values.
 
 use super::*;
+use crate::BackupReadDetails;
 
 #[uniffi::export]
 impl BackupReadSession {
@@ -43,14 +44,21 @@ impl BackupReadSession {
             async move { Ok(Arc::new(self.read(target, max_response_bytes).await?)) }
         )
     }
+}
 
-    /// The observation's receipt, or None for an explicit missing key. Fails once
-    /// revoked or for another session's observation. Never log the returned value.
-    #[uniffi::method(name = "receipt")]
-    pub fn ffi_receipt(
-        &self,
-        observation: Arc<BackupReadObservation>,
-    ) -> Result<Option<VssReadReceipt>, BackupReadError> {
-        Ok(self.receipt(&observation)?.cloned())
+/// Lookups live on the observation, so the generated bindings guard it against use
+/// after `close()`/`destroy()`. Both fail once the session that read it is revoked.
+#[uniffi::export]
+impl BackupReadObservation {
+    /// What was read, or None for an explicit missing key. Holds no plaintext.
+    #[uniffi::method(name = "details")]
+    pub fn ffi_details(&self) -> Result<Option<BackupReadDetails>, BackupReadError> {
+        Ok(self.checked_receipt()?.map(BackupReadDetails::from))
+    }
+
+    /// The decrypted plaintext, or None for an explicit missing key. Never log it.
+    #[uniffi::method(name = "value")]
+    pub fn ffi_value(&self) -> Result<Option<Vec<u8>>, BackupReadError> {
+        Ok(self.checked_receipt()?.map(|receipt| receipt.value.clone()))
     }
 }

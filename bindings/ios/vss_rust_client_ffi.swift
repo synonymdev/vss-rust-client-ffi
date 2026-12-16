@@ -521,6 +521,16 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
  */
 public protocol BackupReadObservationProtocol: AnyObject, Sendable {
 
+    /**
+     * What was read, or None for an explicit missing key. Holds no plaintext.
+     */
+    func details() throws  -> BackupReadDetails?
+
+    /**
+     * The decrypted plaintext, or None for an explicit missing key. Never log it.
+     */
+    func value() throws  -> Data?
+
 }
 /**
  * An observation bound to one native session. Deliberately not serializable or
@@ -577,6 +587,26 @@ open class BackupReadObservation: BackupReadObservationProtocol, @unchecked Send
 
 
 
+
+    /**
+     * What was read, or None for an explicit missing key. Holds no plaintext.
+     */
+open func details()throws  -> BackupReadDetails?  {
+    return try  FfiConverterOptionTypeBackupReadDetails.lift(try rustCallWithError(FfiConverterTypeBackupReadError_lift) {
+    uniffi_vss_rust_client_ffi_fn_method_backupreadobservation_details(self.uniffiClonePointer(),$0
+    )
+})
+}
+
+    /**
+     * The decrypted plaintext, or None for an explicit missing key. Never log it.
+     */
+open func value()throws  -> Data?  {
+    return try  FfiConverterOptionData.lift(try rustCallWithError(FfiConverterTypeBackupReadError_lift) {
+    uniffi_vss_rust_client_ffi_fn_method_backupreadobservation_value(self.uniffiClonePointer(),$0
+    )
+})
+}
 
 
 }
@@ -649,12 +679,6 @@ public protocol BackupReadSessionProtocol: AnyObject, Sendable {
      * One bounded read of `target`, bound to this session.
      */
     func read(target: BackupReadTarget, maxResponseBytes: UInt32) async throws  -> BackupReadObservation
-
-    /**
-     * The observation's receipt, or None for an explicit missing key. Fails once
-     * revoked or for another session's observation. Never log the returned value.
-     */
-    func receipt(observation: BackupReadObservation) throws  -> VssReadReceipt?
 
     /**
      * Permanent: rejects new reads and discards pending results.
@@ -761,18 +785,6 @@ open func read(target: BackupReadTarget, maxResponseBytes: UInt32)async throws  
 }
 
     /**
-     * The observation's receipt, or None for an explicit missing key. Fails once
-     * revoked or for another session's observation. Never log the returned value.
-     */
-open func receipt(observation: BackupReadObservation)throws  -> VssReadReceipt?  {
-    return try  FfiConverterOptionTypeVssReadReceipt.lift(try rustCallWithError(FfiConverterTypeBackupReadError_lift) {
-    uniffi_vss_rust_client_ffi_fn_method_backupreadsession_receipt(self.uniffiClonePointer(),
-        FfiConverterTypeBackupReadObservation_lower(observation),$0
-    )
-})
-}
-
-    /**
      * Permanent: rejects new reads and discards pending results.
      */
 open func revoke()  {try! rustCall() {
@@ -835,6 +847,117 @@ public func FfiConverterTypeBackupReadSession_lower(_ value: BackupReadSession) 
 }
 
 
+
+
+/**
+ * What an exported observation read, without its plaintext, so that logging or
+ * printing this record (Kotlin data classes print every field) exposes no backup.
+ * Read the plaintext with `BackupReadObservation.value()`.
+ */
+public struct BackupReadDetails {
+    public var key: String
+    public var storeId: String
+    public var storageKey: String
+    /**
+     * Lowercase, 64-character hexadecimal SHA-256 of exact stored envelope bytes.
+     */
+    public var envelopeSha256: String
+    /**
+     * Actual outer server version, not the legacy envelope's embedded -1 sentinel.
+     */
+    public var version: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, storeId: String, storageKey: String,
+        /**
+         * Lowercase, 64-character hexadecimal SHA-256 of exact stored envelope bytes.
+         */envelopeSha256: String,
+        /**
+         * Actual outer server version, not the legacy envelope's embedded -1 sentinel.
+         */version: Int64) {
+        self.key = key
+        self.storeId = storeId
+        self.storageKey = storageKey
+        self.envelopeSha256 = envelopeSha256
+        self.version = version
+    }
+}
+
+#if compiler(>=6)
+extension BackupReadDetails: Sendable {}
+#endif
+
+
+extension BackupReadDetails: Equatable, Hashable {
+    public static func ==(lhs: BackupReadDetails, rhs: BackupReadDetails) -> Bool {
+        if lhs.key != rhs.key {
+            return false
+        }
+        if lhs.storeId != rhs.storeId {
+            return false
+        }
+        if lhs.storageKey != rhs.storageKey {
+            return false
+        }
+        if lhs.envelopeSha256 != rhs.envelopeSha256 {
+            return false
+        }
+        if lhs.version != rhs.version {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(key)
+        hasher.combine(storeId)
+        hasher.combine(storageKey)
+        hasher.combine(envelopeSha256)
+        hasher.combine(version)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBackupReadDetails: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BackupReadDetails {
+        return
+            try BackupReadDetails(
+                key: FfiConverterString.read(from: &buf),
+                storeId: FfiConverterString.read(from: &buf),
+                storageKey: FfiConverterString.read(from: &buf),
+                envelopeSha256: FfiConverterString.read(from: &buf),
+                version: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BackupReadDetails, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterString.write(value.storeId, into: &buf)
+        FfiConverterString.write(value.storageKey, into: &buf)
+        FfiConverterString.write(value.envelopeSha256, into: &buf)
+        FfiConverterInt64.write(value.version, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackupReadDetails_lift(_ buf: RustBuffer) throws -> BackupReadDetails {
+    return try FfiConverterTypeBackupReadDetails.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackupReadDetails_lower(_ value: BackupReadDetails) -> RustBuffer {
+    return FfiConverterTypeBackupReadDetails.lower(value)
+}
 
 
 /**
@@ -1197,127 +1320,6 @@ public func FfiConverterTypeVssItem_lift(_ buf: RustBuffer) throws -> VssItem {
 #endif
 public func FfiConverterTypeVssItem_lower(_ value: VssItem) -> RustBuffer {
     return FfiConverterTypeVssItem.lower(value)
-}
-
-
-/**
- * A decrypted backup object and the SHA-256 of its exact stored encrypted envelope.
- * This is a local read observation, not a signed server receipt or migration
- * authorization. Store IDs alone do not identify an authenticated principal.
- * Callers must retain their original wallet/endpoint identity and revalidate it
- * before using the observation. Do not log this record or its plaintext value.
- */
-public struct VssReadReceipt {
-    public var key: String
-    public var value: Data
-    public var storeId: String
-    public var storageKey: String
-    /**
-     * Lowercase, 64-character hexadecimal SHA-256 of exact stored envelope bytes.
-     */
-    public var envelopeSha256: String
-    /**
-     * Actual outer server version, not the legacy envelope's embedded -1 sentinel.
-     */
-    public var version: Int64
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(key: String, value: Data, storeId: String, storageKey: String,
-        /**
-         * Lowercase, 64-character hexadecimal SHA-256 of exact stored envelope bytes.
-         */envelopeSha256: String,
-        /**
-         * Actual outer server version, not the legacy envelope's embedded -1 sentinel.
-         */version: Int64) {
-        self.key = key
-        self.value = value
-        self.storeId = storeId
-        self.storageKey = storageKey
-        self.envelopeSha256 = envelopeSha256
-        self.version = version
-    }
-}
-
-#if compiler(>=6)
-extension VssReadReceipt: Sendable {}
-#endif
-
-
-extension VssReadReceipt: Equatable, Hashable {
-    public static func ==(lhs: VssReadReceipt, rhs: VssReadReceipt) -> Bool {
-        if lhs.key != rhs.key {
-            return false
-        }
-        if lhs.value != rhs.value {
-            return false
-        }
-        if lhs.storeId != rhs.storeId {
-            return false
-        }
-        if lhs.storageKey != rhs.storageKey {
-            return false
-        }
-        if lhs.envelopeSha256 != rhs.envelopeSha256 {
-            return false
-        }
-        if lhs.version != rhs.version {
-            return false
-        }
-        return true
-    }
-
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(key)
-        hasher.combine(value)
-        hasher.combine(storeId)
-        hasher.combine(storageKey)
-        hasher.combine(envelopeSha256)
-        hasher.combine(version)
-    }
-}
-
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeVssReadReceipt: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VssReadReceipt {
-        return
-            try VssReadReceipt(
-                key: FfiConverterString.read(from: &buf),
-                value: FfiConverterData.read(from: &buf),
-                storeId: FfiConverterString.read(from: &buf),
-                storageKey: FfiConverterString.read(from: &buf),
-                envelopeSha256: FfiConverterString.read(from: &buf),
-                version: FfiConverterInt64.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: VssReadReceipt, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.key, into: &buf)
-        FfiConverterData.write(value.value, into: &buf)
-        FfiConverterString.write(value.storeId, into: &buf)
-        FfiConverterString.write(value.storageKey, into: &buf)
-        FfiConverterString.write(value.envelopeSha256, into: &buf)
-        FfiConverterInt64.write(value.version, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeVssReadReceipt_lift(_ buf: RustBuffer) throws -> VssReadReceipt {
-    return try FfiConverterTypeVssReadReceipt.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeVssReadReceipt_lower(_ value: VssReadReceipt) -> RustBuffer {
-    return FfiConverterTypeVssReadReceipt.lower(value)
 }
 
 // Note that we don't yet support `indirect` for enums.
@@ -2018,6 +2020,54 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionData: FfiConverterRustBuffer {
+    typealias SwiftType = Data?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterData.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterData.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeBackupReadDetails: FfiConverterRustBuffer {
+    typealias SwiftType = BackupReadDetails?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBackupReadDetails.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBackupReadDetails.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeVssItem: FfiConverterRustBuffer {
     typealias SwiftType = VssItem?
 
@@ -2034,30 +2084,6 @@ fileprivate struct FfiConverterOptionTypeVssItem: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeVssItem.read(from: &buf)
-        default: throw UniffiInternalError.unexpectedOptionalTag
-        }
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterOptionTypeVssReadReceipt: FfiConverterRustBuffer {
-    typealias SwiftType = VssReadReceipt?
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        guard let value = value else {
-            writeInt(&buf, Int8(0))
-            return
-        }
-        writeInt(&buf, Int8(1))
-        FfiConverterTypeVssReadReceipt.write(value, into: &buf)
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
-        switch try readInt(&buf) as Int8 {
-        case 0: return nil
-        case 1: return try FfiConverterTypeVssReadReceipt.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -2755,10 +2781,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_store() != 42494) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_vss_rust_client_ffi_checksum_method_backupreadsession_read() != 31318) {
+    if (uniffi_vss_rust_client_ffi_checksum_method_backupreadobservation_details() != 36420) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_vss_rust_client_ffi_checksum_method_backupreadsession_receipt() != 26195) {
+    if (uniffi_vss_rust_client_ffi_checksum_method_backupreadobservation_value() != 1684) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_vss_rust_client_ffi_checksum_method_backupreadsession_read() != 31318) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_method_backupreadsession_revoke() != 8428) {
