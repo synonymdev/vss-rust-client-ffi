@@ -77,15 +77,17 @@ async fn exported_migration_flow_prepares_and_reconciles_through_the_session() {
         ldk_status: Arc::clone(&ldk_status),
         archive: Arc::clone(&archive),
         initial_head_key: "backup/head/v1".into(),
-        initial_head_value: b"complete snapshot".to_vec(),
         components: Vec::new(),
     };
     assert!(matches!(
-        session.ffi_prepare_migration(input("not-a-uuid")),
+        session.ffi_prepare_migration(input("not-a-uuid"), b"complete snapshot".to_vec()),
         Err(MigrationPreparationError::InvalidInput(_))
     ));
     let prepared = session
-        .ffi_prepare_migration(input("9b1b6d9f-4a9e-40ca-8e77-c1d8e6dd48fb"))
+        .ffi_prepare_migration(
+            input("9b1b6d9f-4a9e-40ca-8e77-c1d8e6dd48fb"),
+            b"complete snapshot".to_vec(),
+        )
         .unwrap();
     let info = session
         .ffi_prepared_migration(Arc::clone(&prepared))

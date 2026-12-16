@@ -96,15 +96,22 @@ pub struct MigrationObjectInfo {
     pub ciphertext_sha256: String,
 }
 
-/// What `prepareMigration` freezes. The observations stay objects of this session.
+/// What `prepareMigration` freezes, besides the initial head's plaintext, which is
+/// its own argument so printing this record exposes no backup. The observations
+/// stay objects of this session. Do not dispose this record (Kotlin `use`/`destroy`)
+/// while you still need its observations: that destroys them too, and the record
+/// owns nothing else to free.
 #[derive(uniffi::Record)]
 pub struct MigrationPreparationInput {
+    /// A fresh lowercase UUID (Swift's `UUID().uuidString` is uppercase).
     pub migration_id: String,
+    /// This session's latest App and LDK status observations.
     pub app_status: Arc<MigrationObservation>,
     pub ldk_status: Arc<MigrationObservation>,
+    /// The App `WALLET` read.
     pub archive: Arc<BackupReadObservation>,
     pub initial_head_key: String,
-    pub initial_head_value: Vec<u8>,
+    /// Reads that are already safe to make immutable: this is not checked here.
     pub components: Vec<Arc<BackupReadObservation>>,
 }
 
@@ -170,6 +177,7 @@ impl BackupReadSession {
     pub fn ffi_prepare_migration(
         &self,
         input: MigrationPreparationInput,
+        initial_head_value: Vec<u8>,
     ) -> Result<Arc<PreparedMigration>, MigrationPreparationError> {
         let components: Vec<&BackupReadObservation> =
             input.components.iter().map(|c| c.as_ref()).collect();
@@ -180,7 +188,7 @@ impl BackupReadSession {
             archive: &input.archive,
             initial_head: MigrationHeadInput {
                 key: &input.initial_head_key,
-                value: &input.initial_head_value,
+                value: &initial_head_value,
             },
             components: &components,
         })?;

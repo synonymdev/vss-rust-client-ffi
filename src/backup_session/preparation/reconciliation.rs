@@ -11,8 +11,9 @@ pub enum MigrationReconciliation {
     ObservedUncommitted,
 }
 
+/// Typed across the bindings, so apps can tell a retryable read failure (`Read`,
+/// with its domain and cause) from a permanent outcome without parsing messages.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
-#[uniffi(flat_error)]
 pub enum MigrationReconciliationError {
     #[error(transparent)]
     Ownership(#[from] BackupReadError),

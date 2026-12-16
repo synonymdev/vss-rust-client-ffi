@@ -469,9 +469,10 @@ both return nothing for an explicit missing key and fail once its session is
 revoked or released, so keep the session until you are done with its observations. No migration or writer is activated by creating or reading a session.
 Do not log observations or plaintext.
 
-- `connect` and `read` block their calling thread until they finish, `read` for
+- `connect`, `read` and the migration reads below (`readMigrationState`,
+  `reconcileMigration`) block their calling thread until they finish, a read for
   up to ten seconds, longer while other library calls run first. On Kotlin, call
-  them from `Dispatchers.IO`.
+  them from `Dispatchers.IO`, never the main thread.
 - `revoke()` ends pending reads only when called from a thread those reads are
   not blocking.
 - Like the library's other calls, cancelling the Swift task or Kotlin coroutine
@@ -540,8 +541,9 @@ mapping between requests. A future enforcing server must atomically compare fres
 proofs against every original physical tuple and exact envelope condition before
 mutation. Lifecycle drains, RN and running-node capabilities, old reader/writer
 exclusion, durable uncertain-outcome reconciliation and app restoration remain
-unfinished requirements. The session exports `prepareMigration(input)`, whose
-`MigrationPreparationInput` record holds the observations as object references and
+unfinished requirements. The session exports `prepareMigration(input, initialHeadValue)`, whose
+`MigrationPreparationInput` record holds the observations as object references (the
+head's plaintext is its own argument, so printing the record exposes no backup) and
 returns an opaque `PreparedMigration`, and `preparedMigration(prepared)`, which returns
 the frozen content as a `PreparedMigrationInfo` record. No activation request comes
 with the export. Never log plaintext, proofs or private identities.
@@ -574,7 +576,9 @@ abandons pending reads; revocation discards their results. Another session, even
 the same seed, cannot adopt the handle. Starting reconciliation invalidates preparation
 access and does not restore it. The retained immutable content is used only for comparison.
 
-The session exports it as async `reconcileMigration(prepared)`. It has no durable restart adoption.
+The session exports it as async `reconcileMigration(prepared)`. Its errors stay typed in
+Swift and Kotlin: `Read` carries the domain and the `BackupReadError` cause, so an app
+can tell a retryable read failure from a permanent outcome. It has no durable restart adoption.
 Sequential provider reads do not repair the coalesced-provider atomic enforcement gap
 above. Server deployment, app lifecycle admission, legacy-reader exclusion and complete
 coherent capture/restore remain separate prerequisites; no migration is dispatched.
