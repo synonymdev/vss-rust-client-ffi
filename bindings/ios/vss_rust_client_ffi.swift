@@ -946,7 +946,8 @@ public protocol MigrationObservationProtocol: AnyObject, Sendable {
 
     /**
      * The observed state. Fails once the session that read it is revoked, or released
-     * with no read pending: call `revoke()` before `close()` to end it at once.
+     * with no read pending: call `revoke()` before releasing the session (Kotlin
+     * `close()`) to end it at once.
      */
     func state() throws  -> MigrationStateInfo
 
@@ -1009,7 +1010,8 @@ open class MigrationObservation: MigrationObservationProtocol, @unchecked Sendab
 
     /**
      * The observed state. Fails once the session that read it is revoked, or released
-     * with no read pending: call `revoke()` before `close()` to end it at once.
+     * with no read pending: call `revoke()` before releasing the session (Kotlin
+     * `close()`) to end it at once.
      */
 open func state()throws  -> MigrationStateInfo  {
     return try  FfiConverterTypeMigrationStateInfo_lift(try rustCallWithError(FfiConverterTypeBackupReadError_lift) {
@@ -4300,7 +4302,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vss_rust_client_ffi_checksum_method_backupreadsession_revoke() != 8428) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_vss_rust_client_ffi_checksum_method_migrationobservation_state() != 10380) {
+    if (uniffi_vss_rust_client_ffi_checksum_method_migrationobservation_state() != 53851) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_constructor_backupreadsession_connect() != 528) {
