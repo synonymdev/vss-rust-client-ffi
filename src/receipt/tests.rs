@@ -459,3 +459,43 @@ async fn each_read_opens_a_fresh_connection() {
     assert_eq!(connections.load(Ordering::SeqCst), 2);
     server.abort();
 }
+
+struct FlakyCredentials(AtomicUsize);
+
+#[async_trait::async_trait]
+impl VssHeaderProvider for FlakyCredentials {
+    async fn get_headers(
+        &self,
+        _: &[u8],
+    ) -> Result<HashMap<String, String>, VssHeaderProviderError> {
+        match self.0.fetch_add(1, Ordering::SeqCst) {
+            0 => Err(VssHeaderProviderError::RequestError {
+                error: "closed idle connection".into(),
+            }),
+            _ => Ok(HashMap::new()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failed_credential_request_is_tried_once_more() {
+    let server = Server::new().await;
+    let client = server.client(42).await;
+    server.object(encrypted(&client, "WALLET", 1, 1)).await;
+    let credentials = Arc::new(FlakyCredentials(AtomicUsize::new(0)));
+    let flaky = VssClient::new_with_header_provider(
+        server.url.clone(),
+        "app-store".into(),
+        Arc::clone(&credentials) as Arc<dyn VssHeaderProvider>,
+        Some([42; 32]),
+    )
+    .await
+    .unwrap();
+    assert!(flaky
+        .get_with_receipt("WALLET".into(), 4096)
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(credentials.0.load(Ordering::SeqCst), 2);
+    assert_eq!(server.count.load(Ordering::SeqCst), 1);
+}

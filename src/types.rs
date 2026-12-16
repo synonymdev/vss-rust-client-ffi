@@ -17,8 +17,9 @@ pub struct VssReadReceipt {
     pub version: i64,
 }
 
-/// What an exported observation read, without its plaintext, so that logging or
-/// printing this record (Kotlin data classes print every field) exposes no backup.
+/// What an exported observation read, without its plaintext, so printing this
+/// record (Kotlin data classes print every field) exposes no backup. Its store ID
+/// and keys still identify the wallet: do not log it.
 /// Read the plaintext with `BackupReadObservation.value()`.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct BackupReadDetails {
