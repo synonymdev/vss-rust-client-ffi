@@ -2927,22 +2927,42 @@ extension MigrationReconciliation: Equatable, Hashable {}
 
 
 /**
- * Typed across the bindings, so apps can tell a retryable read failure (`Read`,
- * with its domain and cause) from a permanent outcome without parsing messages.
+ * Typed across the bindings, so apps can act on each case without parsing messages.
+ * Each variant says whether calling again can help; none records a final outcome.
  */
 public enum MigrationReconciliationError: Swift.Error {
 
 
 
+    /**
+     * The session was revoked or does not own `prepared`. Calling again on this
+     * session cannot help.
+     */
     case Ownership(BackupReadError
     )
+    /**
+     * A status read failed, with its domain and cause. Call again.
+     */
     case Read(domain: BackupDomain, source: BackupReadError
     )
+    /**
+     * The original provider now identifies someone else. Calling again cannot help.
+     */
     case ParticipantChanged(BackupDomain
     )
+    /**
+     * The server's receipt differs from the retained attempt. Calling again cannot help.
+     */
     case ReceiptMismatch(BackupDomain
     )
+    /**
+     * The two sequential reads disagreed, for example when a commit landed between
+     * them. Call again: the outcome is still uncertain, not failed.
+     */
     case MixedOutcome
+    /**
+     * Another status read started meanwhile. Call again.
+     */
     case SupersededObservation
 }
 

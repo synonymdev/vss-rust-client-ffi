@@ -477,6 +477,8 @@ Do not log observations or plaintext.
   them from `Dispatchers.IO`, never the main thread.
 - `revoke()` ends pending reads only when called from a thread those reads are
   not blocking.
+- Never pass a closed object (an observation or a prepared migration) to a session
+  call: like any UniFFI object argument, it is not checked for having been closed.
 - Like the library's other calls, cancelling the Swift task or Kotlin coroutine
   does not stop a call, and a cancelled Kotlin `connect` or `read` can keep its
   native result in memory. Call `revoke()` to end a session's pending reads.
@@ -579,8 +581,9 @@ the same seed, cannot adopt the handle. Starting reconciliation invalidates prep
 access and does not restore it. The retained immutable content is used only for comparison.
 
 The session exports it as async `reconcileMigration(prepared)`. Its errors stay typed in
-Swift and Kotlin: `Read` carries the domain and the `BackupReadError` cause, so an app
-can tell a retryable read failure from a permanent outcome. It has no durable restart adoption.
+Swift and Kotlin, and each says whether calling again can help: `Read` (with the domain
+and the `BackupReadError` cause), `MixedOutcome` and `SupersededObservation` can clear
+on another call, so treat the outcome as still uncertain, never as failed. It has no durable restart adoption.
 Sequential provider reads do not repair the coalesced-provider atomic enforcement gap
 above. Server deployment, app lifecycle admission, legacy-reader exclusion and complete
 coherent capture/restore remain separate prerequisites; no migration is dispatched.

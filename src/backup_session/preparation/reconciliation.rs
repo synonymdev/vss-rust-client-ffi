@@ -11,26 +11,34 @@ pub enum MigrationReconciliation {
     ObservedUncommitted,
 }
 
-/// Typed across the bindings, so apps can tell a retryable read failure (`Read`,
-/// with its domain and cause) from a permanent outcome without parsing messages.
+/// Typed across the bindings, so apps can act on each case without parsing messages.
+/// Each variant says whether calling again can help; none records a final outcome.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum MigrationReconciliationError {
+    /// The session was revoked or does not own `prepared`. Calling again on this
+    /// session cannot help.
     #[error(transparent)]
     Ownership(#[from] BackupReadError),
     #[error(
         "Migration status could not be read through the original {domain:?} provider: {source}"
     )]
+    /// A status read failed, with its domain and cause. Call again.
     Read {
         domain: BackupDomain,
         #[source]
         source: BackupReadError,
     },
+    /// The original provider now identifies someone else. Calling again cannot help.
     #[error("The original {0:?} provider now identifies a different participant")]
     ParticipantChanged(BackupDomain),
+    /// The server's receipt differs from the retained attempt. Calling again cannot help.
     #[error("The {0:?} receipt does not match the retained migration attempt")]
     ReceiptMismatch(BackupDomain),
+    /// The two sequential reads disagreed, for example when a commit landed between
+    /// them. Call again: the outcome is still uncertain, not failed.
     #[error("The original participants report mixed migration outcomes")]
     MixedOutcome,
+    /// Another status read started meanwhile. Call again.
     #[error("A newer status read superseded reconciliation")]
     SupersededObservation,
 }
