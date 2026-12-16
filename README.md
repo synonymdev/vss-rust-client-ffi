@@ -464,9 +464,11 @@ the base URL, store ID, LNURL-auth URL and the 64-byte BIP39 seed,
 `revoke()` and async `read(target, maxResponseBytes)`. Observations stay opaque
 `BackupReadObservation` objects, so the revocation check keeps running in Rust.
 On an observation, `details()` returns what was read (`BackupReadDetails`, with no
-plaintext, so printing it exposes nothing) and `value()` returns the plaintext;
+plaintext, though its store ID and keys identify the wallet, so do not log it either) and `value()` returns the plaintext;
 both return nothing for an explicit missing key and fail once its session is
-revoked or released, so keep the session until you are done with its observations. No migration or writer is activated by creating or reading a session.
+revoked or released, so keep the session until you are done with its observations.
+A pending read keeps a released session alive, so call `revoke()` before `close()`
+when its observations must stop answering at once. No migration or writer is activated by creating or reading a session.
 Do not log observations or plaintext.
 
 - `connect` and `read` block their calling thread until they finish, `read` for

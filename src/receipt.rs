@@ -34,7 +34,7 @@ impl ReceiptReader {
             .retry(reqwest::retry::never())
             // The apps drive each call on a runtime that sleeps between calls, so a
             // pooled connection the server closed meanwhile looks alive and the single
-            // attempt fails. A fresh connection per read avoids that.
+            // attempt fails. A fresh storage connection per read avoids that.
             .pool_max_idle_per_host(0)
             .build()
             .map_err(|_| network_error())?;
@@ -79,11 +79,16 @@ impl ReceiptReader {
         body: Vec<u8>,
         limit: usize,
     ) -> Result<(reqwest::StatusCode, Vec<u8>), VssError> {
-        let headers = self
-            .headers
-            .get_headers(&body)
-            .await
-            .map_err(credential_error)?;
+        // The login provider keeps its own pooled client, so a token renewal can hit
+        // a connection the auth server closed while idle. One more try covers that;
+        // the storage request below is still sent once.
+        let headers = match self.headers.get_headers(&body).await {
+            Err(VssHeaderProviderError::RequestError { .. }) => {
+                self.headers.get_headers(&body).await
+            }
+            result => result,
+        }
+        .map_err(credential_error)?;
         let mut request = self
             .http
             .post(format!("{}/{route}", self.base_url))

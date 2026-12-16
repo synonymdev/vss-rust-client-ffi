@@ -850,8 +850,9 @@ public func FfiConverterTypeBackupReadSession_lower(_ value: BackupReadSession) 
 
 
 /**
- * What an exported observation read, without its plaintext, so that logging or
- * printing this record (Kotlin data classes print every field) exposes no backup.
+ * What an exported observation read, without its plaintext, so printing this
+ * record (Kotlin data classes print every field) exposes no backup. Its store ID
+ * and keys still identify the wallet: do not log it.
  * Read the plaintext with `BackupReadObservation.value()`.
  */
 public struct BackupReadDetails {
