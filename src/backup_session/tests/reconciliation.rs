@@ -624,7 +624,7 @@ async fn exported_calls_carry_committed_status_components_and_outcome() {
         .ffi_read_migration_state(BackupDomain::App)
         .await
         .unwrap();
-    match session.ffi_migration_state(observation).unwrap().policy {
+    match observation.ffi_state().unwrap().policy {
         MigrationPolicyInfo::Committed {
             migration_id,
             proposal_sha256,

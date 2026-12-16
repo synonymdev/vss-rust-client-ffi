@@ -64,9 +64,7 @@ async fn exported_migration_flow_prepares_and_reconciles_through_the_session() {
         .ffi_read_migration_state(BackupDomain::Ldk)
         .await
         .unwrap();
-    let state = session
-        .ffi_migration_state(Arc::clone(&app_status))
-        .unwrap();
+    let state = app_status.ffi_state().unwrap();
     assert!(matches!(state.policy, MigrationPolicyInfo::Legacy));
     assert_eq!(state.store_id, "owned-store");
     let archive = Arc::clone(&session).ffi_read(app(), 4096).await.unwrap();
@@ -133,5 +131,11 @@ async fn exported_migration_flow_prepares_and_reconciles_through_the_session() {
     assert!(matches!(
         session.ffi_prepared_migration(prepared),
         Err(MigrationPreparationError::StalePolicy)
+    ));
+
+    session.ffi_revoke();
+    assert!(matches!(
+        app_status.ffi_state(),
+        Err(BackupReadError::Revoked)
     ));
 }

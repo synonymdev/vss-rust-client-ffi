@@ -479,6 +479,7 @@ Do not log observations or plaintext.
   not blocking.
 - Never pass a closed object (an observation or a prepared migration) to a session
   call: like any UniFFI object argument, it is not checked for having been closed.
+  Lookups on an object itself (`details()`, `value()`, `state()`) are checked.
 - Like the library's other calls, cancelling the Swift task or Kotlin coroutine
   does not stop a call, and a cancelled Kotlin `connect` or `read` can keep its
   native result in memory. Call `revoke()` to end a session's pending reads.
@@ -500,7 +501,7 @@ challenge/callback redirect and body policies. Dropping a read does not replay i
 session revocation rejects pending and later results.
 
 The session exports it as async `readMigrationState(domain)`, returning an opaque
-`MigrationObservation`; `migrationState(observation)` returns its principal, store
+`MigrationObservation`, whose `state()` returns its principal, store
 and policy as a `MigrationStateInfo` record, digests in lowercase hex. No app
 activation comes with the export. A single response cannot
 prove all-tuples coherence, deployed principal mapping or old reader/writer
@@ -583,8 +584,8 @@ access and does not restore it. The retained immutable content is used only for 
 The session exports it as async `reconcileMigration(prepared)`. Its errors stay typed in
 Swift and Kotlin, and each says whether calling again can help: `MixedOutcome` and
 `SupersededObservation` can clear on another call, and so can `Read` (with the domain
-and the `BackupReadError` cause) when its cause is a network failure or an unavailable
-server, not a refused login or an invalid response. Treat the outcome as still
+and the `BackupReadError` cause). Its cause cannot always tell a passing failure from a
+lasting one, so call again later with a back-off: each call is read-only. Treat the outcome as still
 uncertain, never as failed. It has no durable restart adoption.
 Sequential provider reads do not repair the coalesced-provider atomic enforcement gap
 above. Server deployment, app lifecycle admission, legacy-reader exclusion and complete

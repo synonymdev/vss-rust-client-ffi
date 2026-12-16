@@ -22,9 +22,10 @@ pub enum MigrationReconciliationError {
     #[error(
         "Migration status could not be read through the original {domain:?} provider: {source}"
     )]
-    /// A status read failed, with its domain and cause. Check the cause: a network
-    /// failure or an unavailable server can clear on another call; a refused login
-    /// or an invalid response will not until the server or its access changes.
+    /// A status read failed, with its domain and cause. The cause cannot always tell
+    /// a passing failure from a lasting one (a login server outage can look like an
+    /// invalid response), so calling again later, with a back-off, is the way to
+    /// find out: each call is read-only and logs in afresh.
     Read {
         domain: BackupDomain,
         #[source]

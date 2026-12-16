@@ -675,8 +675,6 @@ public func FfiConverterTypeBackupReadObservation_lower(_ value: BackupReadObser
  */
 public protocol BackupReadSessionProtocol: AnyObject, Sendable {
 
-    func migrationState(observation: MigrationObservation) throws  -> MigrationStateInfo
-
     /**
      * Encrypts the initial head once and freezes the proposal. Performs no I/O.
      */
@@ -787,14 +785,6 @@ public static func connect(baseUrl: String, storeId: String, lnurlAuthServerUrl:
 }
 
 
-
-open func migrationState(observation: MigrationObservation)throws  -> MigrationStateInfo  {
-    return try  FfiConverterTypeMigrationStateInfo_lift(try rustCallWithError(FfiConverterTypeBackupReadError_lift) {
-    uniffi_vss_rust_client_ffi_fn_method_backupreadsession_migration_state(self.uniffiClonePointer(),
-        FfiConverterTypeMigrationObservation_lower(observation),$0
-    )
-})
-}
 
     /**
      * Encrypts the initial head once and freezes the proposal. Performs no I/O.
@@ -954,6 +944,11 @@ public func FfiConverterTypeBackupReadSession_lower(_ value: BackupReadSession) 
  */
 public protocol MigrationObservationProtocol: AnyObject, Sendable {
 
+    /**
+     * The observed state. Fails once the session that read it is revoked or released.
+     */
+    func state() throws  -> MigrationStateInfo
+
 }
 /**
  * Server-reported policy bound to one original session and credential domain.
@@ -1010,6 +1005,16 @@ open class MigrationObservation: MigrationObservationProtocol, @unchecked Sendab
 
 
 
+
+    /**
+     * The observed state. Fails once the session that read it is revoked or released.
+     */
+open func state()throws  -> MigrationStateInfo  {
+    return try  FfiConverterTypeMigrationStateInfo_lift(try rustCallWithError(FfiConverterTypeBackupReadError_lift) {
+    uniffi_vss_rust_client_ffi_fn_method_migrationobservation_state(self.uniffiClonePointer(),$0
+    )
+})
+}
 
 
 }
@@ -2941,9 +2946,10 @@ public enum MigrationReconciliationError: Swift.Error {
     case Ownership(BackupReadError
     )
     /**
-     * A status read failed, with its domain and cause. Check the cause: a network
-     * failure or an unavailable server can clear on another call; a refused login
-     * or an invalid response will not until the server or its access changes.
+     * A status read failed, with its domain and cause. The cause cannot always tell
+     * a passing failure from a lasting one (a login server outage can look like an
+     * invalid response), so calling again later, with a back-off, is the way to
+     * find out: each call is read-only and logs in afresh.
      */
     case Read(domain: BackupDomain, source: BackupReadError
     )
@@ -4274,9 +4280,6 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vss_rust_client_ffi_checksum_method_backupreadobservation_value() != 1684) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_vss_rust_client_ffi_checksum_method_backupreadsession_migration_state() != 53327) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_vss_rust_client_ffi_checksum_method_backupreadsession_prepare_migration() != 12004) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -4293,6 +4296,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_method_backupreadsession_revoke() != 8428) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_vss_rust_client_ffi_checksum_method_migrationobservation_state() != 47966) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_constructor_backupreadsession_connect() != 528) {

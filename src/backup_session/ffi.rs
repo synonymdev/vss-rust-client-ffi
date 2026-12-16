@@ -150,28 +150,6 @@ impl BackupReadSession {
         crate::execute_async!(async move { Ok(Arc::new(self.read_migration_state(domain).await?)) })
     }
 
-    #[uniffi::method(name = "migration_state")]
-    pub fn ffi_migration_state(
-        &self,
-        observation: Arc<MigrationObservation>,
-    ) -> Result<MigrationStateInfo, BackupReadError> {
-        let state = self.migration_state(&observation)?;
-        Ok(MigrationStateInfo {
-            effective_principal: state.effective_principal.clone(),
-            store_id: state.store_id.clone(),
-            policy: match &state.policy {
-                crate::MigrationPolicy::Legacy => MigrationPolicyInfo::Legacy,
-                crate::MigrationPolicy::Committed(c) => MigrationPolicyInfo::Committed {
-                    migration_id: c.migration_id.clone(),
-                    proposal_sha256: hex(&c.proposal_sha256),
-                    archive: c.archive.as_ref().map(archive_info),
-                    initial_head: c.initial_head.as_ref().map(object_info),
-                    objects: c.objects.iter().map(object_info).collect(),
-                },
-            },
-        })
-    }
-
     /// Encrypts the initial head once and freezes the proposal. Performs no I/O.
     #[uniffi::method(name = "prepare_migration")]
     pub fn ffi_prepare_migration(
@@ -250,5 +228,33 @@ fn object_info(object: &crate::MigrationObject) -> MigrationObjectInfo {
     MigrationObjectInfo {
         key: object.key.clone(),
         ciphertext_sha256: hex(&object.ciphertext_sha256),
+    }
+}
+
+/// Lives on the observation, so the generated bindings guard it against use after
+/// `close()`/`destroy()`.
+#[uniffi::export]
+impl MigrationObservation {
+    /// The observed state. Fails once the session that read it is revoked or released.
+    #[uniffi::method(name = "state")]
+    pub fn ffi_state(&self) -> Result<MigrationStateInfo, BackupReadError> {
+        if *self.owner.borrow() {
+            return Err(BackupReadError::Revoked);
+        }
+        let state = &self.state;
+        Ok(MigrationStateInfo {
+            effective_principal: state.effective_principal.clone(),
+            store_id: state.store_id.clone(),
+            policy: match &state.policy {
+                crate::MigrationPolicy::Legacy => MigrationPolicyInfo::Legacy,
+                crate::MigrationPolicy::Committed(c) => MigrationPolicyInfo::Committed {
+                    migration_id: c.migration_id.clone(),
+                    proposal_sha256: hex(&c.proposal_sha256),
+                    archive: c.archive.as_ref().map(archive_info),
+                    initial_head: c.initial_head.as_ref().map(object_info),
+                    objects: c.objects.iter().map(object_info).collect(),
+                },
+            },
+        })
     }
 }
