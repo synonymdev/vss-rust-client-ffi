@@ -1,6 +1,6 @@
 //! UniFFI surface of the read session. Observations stay opaque objects, so the
-//! ownership and revocation checks keep running here; only accessor results cross
-//! into Swift and Kotlin as values.
+//! revocation check keeps running here; only accessor results cross into Swift
+//! and Kotlin as values. Releasing the session revokes it.
 
 use super::*;
 use crate::BackupReadDetails;

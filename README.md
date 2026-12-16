@@ -466,11 +466,12 @@ the base URL, store ID, LNURL-auth URL and the 64-byte BIP39 seed,
 On an observation, `details()` returns what was read (`BackupReadDetails`, with no
 plaintext, so printing it exposes nothing) and `value()` returns the plaintext;
 both return nothing for an explicit missing key and fail once its session is
-revoked. No migration or writer is activated by creating or reading a session.
+revoked or released, so keep the session until you are done with its observations. No migration or writer is activated by creating or reading a session.
 Do not log observations or plaintext.
 
-- `read` blocks its calling thread until it finishes, for up to ten seconds. On
-  Kotlin, call it from `Dispatchers.IO`.
+- `connect` and `read` block their calling thread until they finish, `read` for
+  up to ten seconds, longer while other library calls run first. On Kotlin, call
+  them from `Dispatchers.IO`.
 - `revoke()` ends pending reads only when called from a thread those reads are
   not blocking.
 - Like the library's other calls, cancelling the Swift task or Kotlin coroutine
