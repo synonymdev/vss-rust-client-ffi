@@ -235,7 +235,8 @@ fn object_info(object: &crate::MigrationObject) -> MigrationObjectInfo {
 /// `close()`/`destroy()`.
 #[uniffi::export]
 impl MigrationObservation {
-    /// The observed state. Fails once the session that read it is revoked or released.
+    /// The observed state. Fails once the session that read it is revoked, or released
+    /// with no read pending: call `revoke()` before `close()` to end it at once.
     #[uniffi::method(name = "state")]
     pub fn ffi_state(&self) -> Result<MigrationStateInfo, BackupReadError> {
         if *self.owner.borrow() {
