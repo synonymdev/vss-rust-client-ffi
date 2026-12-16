@@ -2,10 +2,48 @@ name: Android Bindgen
 
 on:
   pull_request:
+    paths:
+      - '.cargo/**'
+      - '.github/workflows/android-bindgen.yml'
+      - '**/Cargo.lock'
+      - '**/Cargo.toml'
+      - '**/bindings/android/**'
+      - '**/build*.sh'
+      - '**/build.rs'
+      - '**/*.gradle*'
+      - '**/*.rs'
+      - '**/*.udl'
+      - '**/gradle/**'
+      - '**/gradle.properties'
+      - '**/gradlew*'
+      - '**/settings.gradle*'
+      - '**/uniffi*.toml'
+      - 'rust-toolchain*'
+      - 'vendor/**'
+      - '!bindings/android/README.md'
   push:
     branches:
       - master
       - main
+    paths:
+      - '.cargo/**'
+      - '.github/workflows/android-bindgen.yml'
+      - '**/Cargo.lock'
+      - '**/Cargo.toml'
+      - '**/bindings/android/**'
+      - '**/build*.sh'
+      - '**/build.rs'
+      - '**/*.gradle*'
+      - '**/*.rs'
+      - '**/*.udl'
+      - '**/gradle/**'
+      - '**/gradle.properties'
+      - '**/gradlew*'
+      - '**/settings.gradle*'
+      - '**/uniffi*.toml'
+      - 'rust-toolchain*'
+      - 'vendor/**'
+      - '!bindings/android/README.md'
   workflow_dispatch:
     inputs:
       ref:

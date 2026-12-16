@@ -2,10 +2,40 @@ name: iOS Bindgen
 
 on:
   pull_request:
+    paths:
+      - '.cargo/**'
+      - '.github/workflows/ios-bindgen.yml'
+      - '**/Cargo.lock'
+      - '**/Cargo.toml'
+      - '**/Package.swift'
+      - '**/bindings/ios/**'
+      - '**/build*.sh'
+      - '**/build.rs'
+      - '**/*.rs'
+      - '**/*.udl'
+      - '**/uniffi*.toml'
+      - 'rust-toolchain*'
+      - 'update_package.py'
+      - 'vendor/**'
   push:
     branches:
       - master
       - main
+    paths:
+      - '.cargo/**'
+      - '.github/workflows/ios-bindgen.yml'
+      - '**/Cargo.lock'
+      - '**/Cargo.toml'
+      - '**/Package.swift'
+      - '**/bindings/ios/**'
+      - '**/build*.sh'
+      - '**/build.rs'
+      - '**/*.rs'
+      - '**/*.udl'
+      - '**/uniffi*.toml'
+      - 'rust-toolchain*'
+      - 'update_package.py'
+      - 'vendor/**'
   workflow_dispatch:
     inputs:
       ref:
