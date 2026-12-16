@@ -581,9 +581,11 @@ the same seed, cannot adopt the handle. Starting reconciliation invalidates prep
 access and does not restore it. The retained immutable content is used only for comparison.
 
 The session exports it as async `reconcileMigration(prepared)`. Its errors stay typed in
-Swift and Kotlin, and each says whether calling again can help: `Read` (with the domain
-and the `BackupReadError` cause), `MixedOutcome` and `SupersededObservation` can clear
-on another call, so treat the outcome as still uncertain, never as failed. It has no durable restart adoption.
+Swift and Kotlin, and each says whether calling again can help: `MixedOutcome` and
+`SupersededObservation` can clear on another call, and so can `Read` (with the domain
+and the `BackupReadError` cause) when its cause is a network failure or an unavailable
+server, not a refused login or an invalid response. Treat the outcome as still
+uncertain, never as failed. It has no durable restart adoption.
 Sequential provider reads do not repair the coalesced-provider atomic enforcement gap
 above. Server deployment, app lifecycle admission, legacy-reader exclusion and complete
 coherent capture/restore remain separate prerequisites; no migration is dispatched.

@@ -22,13 +22,16 @@ pub enum MigrationReconciliationError {
     #[error(
         "Migration status could not be read through the original {domain:?} provider: {source}"
     )]
-    /// A status read failed, with its domain and cause. Call again.
+    /// A status read failed, with its domain and cause. Check the cause: a network
+    /// failure or an unavailable server can clear on another call; a refused login
+    /// or an invalid response will not until the server or its access changes.
     Read {
         domain: BackupDomain,
         #[source]
         source: BackupReadError,
     },
-    /// The original provider now identifies someone else. Calling again cannot help.
+    /// The original provider now identifies someone else. Calling again helps only
+    /// once the original mapping is restored.
     #[error("The original {0:?} provider now identifies a different participant")]
     ParticipantChanged(BackupDomain),
     /// The server's receipt differs from the retained attempt. Calling again cannot help.

@@ -2941,12 +2941,15 @@ public enum MigrationReconciliationError: Swift.Error {
     case Ownership(BackupReadError
     )
     /**
-     * A status read failed, with its domain and cause. Call again.
+     * A status read failed, with its domain and cause. Check the cause: a network
+     * failure or an unavailable server can clear on another call; a refused login
+     * or an invalid response will not until the server or its access changes.
      */
     case Read(domain: BackupDomain, source: BackupReadError
     )
     /**
-     * The original provider now identifies someone else. Calling again cannot help.
+     * The original provider now identifies someone else. Calling again helps only
+     * once the original mapping is restored.
      */
     case ParticipantChanged(BackupDomain
     )
