@@ -84,6 +84,13 @@ impl BackupReadObservation {
     pub fn target(&self) -> &BackupReadTarget {
         &self.target
     }
+
+    fn checked_receipt(&self) -> Result<Option<&VssReadReceipt>, BackupReadError> {
+        if *self.owner.borrow() {
+            return Err(BackupReadError::Revoked);
+        }
+        Ok(self.receipt.as_ref())
+    }
 }
 
 /// Captures both clients directly from one wallet seed, never from global slots.

@@ -32,6 +32,10 @@ impl ReceiptReader {
             .timeout(TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
+            // The apps drive each call on a runtime that sleeps between calls, so a
+            // pooled connection the server closed meanwhile looks alive and the single
+            // attempt fails. A fresh connection per read avoids that.
+            .pool_max_idle_per_host(0)
             .build()
             .map_err(|_| network_error())?;
         Ok(Self {

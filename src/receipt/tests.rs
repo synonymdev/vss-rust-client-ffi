@@ -421,3 +421,41 @@ async fn deadline_includes_credentials_and_held_storage_response() {
     assert_eq!(server.count.load(Ordering::SeqCst), 1);
     server.release.notify_one();
 }
+
+#[tokio::test]
+async fn each_read_opens_a_fresh_connection() {
+    // A keep-alive server: a pooled connection would serve both reads.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let connections = Arc::new(AtomicUsize::new(0));
+    let accepted = Arc::clone(&connections);
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            accepted.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = [0; 4096];
+                while matches!(stream.read(&mut buf).await, Ok(n) if n > 0) {
+                    let reply =
+                        "HTTP/1.1 500 Test\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n";
+                    if stream.write_all(reply.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let client = VssClient::new_with_header_provider(
+        url,
+        "app-store".into(),
+        Arc::new(FixedHeaders::new(HashMap::new())),
+        Some([1; 32]),
+    )
+    .await
+    .unwrap();
+    for _ in 0..2 {
+        assert!(client.get_with_receipt("key".into(), 4096).await.is_err());
+    }
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    server.abort();
+}

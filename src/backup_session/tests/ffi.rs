@@ -14,30 +14,25 @@ async fn ffi_session(
 }
 
 #[tokio::test]
-async fn exported_session_reads_receipts_and_keeps_owner_checks() {
+async fn exported_observation_gives_details_and_value_until_revoked() {
     let fixture = Fixture::new().await;
     let session = ffi_session(&fixture, vec![42; 64]).await.unwrap();
     let row = fixture.app_object(&session).await;
     let read = Arc::clone(&session).ffi_read(app(), 4096).await.unwrap();
-    let receipt = session.ffi_receipt(Arc::clone(&read)).unwrap().unwrap();
-    assert_eq!(receipt.value, b"complete archive");
-    assert_eq!(receipt.storage_key, row.key);
+    let details = read.ffi_details().unwrap().unwrap();
+    assert_eq!(read.ffi_value().unwrap().unwrap(), b"complete archive");
+    assert_eq!(details.storage_key, row.key);
+    assert!(!format!("{details:?}").contains("complete archive"));
     let missing = Arc::clone(&session)
         .ffi_read(ldk(LdkNamespace::Monitors), 4096)
         .await
         .unwrap();
-    assert!(session.ffi_receipt(missing).unwrap().is_none());
+    assert!(missing.ffi_details().unwrap().is_none());
+    assert!(missing.ffi_value().unwrap().is_none());
 
-    let other = ffi_session(&fixture, vec![42; 64]).await.unwrap();
-    assert!(matches!(
-        other.ffi_receipt(Arc::clone(&read)),
-        Err(BackupReadError::DifferentOwner)
-    ));
     session.ffi_revoke();
-    assert!(matches!(
-        session.ffi_receipt(read),
-        Err(BackupReadError::Revoked)
-    ));
+    assert!(matches!(read.ffi_details(), Err(BackupReadError::Revoked)));
+    assert!(matches!(read.ffi_value(), Err(BackupReadError::Revoked)));
     assert!(matches!(
         Arc::clone(&session).ffi_read(app(), 4096).await,
         Err(BackupReadError::Revoked)
