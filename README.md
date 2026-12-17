@@ -30,29 +30,47 @@ cargo build --release
 ### Merging Bitkit backups
 
 `vss_merge_json(category, local, stored)` returns the JSON to apply locally
-and upload. For `WALLET`, the writing phone keeps its active on-chain attempt
-and proof list. If that list is absent, stored proofs unrelated to the stored
-attempt survive. A settled transfer replaces a pending row with the same
-`id`, including its settlement details. Empty allowance `groups` and `journal`
-lists preserve the corresponding stored lists independently.
+and upload. A conditional upload can skip the merge for a known digest.
+Persist merged values before the next upload, including changes to known IDs.
 
-For `METADATA`, keep `hwWalletNames` as a map of wallet IDs to strings. An
-optional sibling map `hwWalletNameUpdatedAt` records each name's edit time
-in Unix milliseconds. For example, a rename produces this pair of fields.
+For `WALLET`, a settled transfer replaces a pending row with the same `id`,
+including its settlement details. A phone holding only allowance checks can
+send empty collections. Empty `groups`, `journal`, `autoPaidRequestIds` and
+`autoPaidSatsByAllowance` keep the corresponding stored collections independently.
+Nonempty local collections win. Combine `presentedProposalIds` and
+`notifiedRequestIds` from both copies. A local empty `unannouncedOfferIds`
+list still clears dismissed offers.
+
+The existing payment recovery rule remains in place. If the local active
+on-chain attempt is missing or null, the merge can recover a stored attempt
+with its matching proof. Absence alone cannot establish that a payment ended.
+Clients need an explicit resolution signal to retire an attempt safely and
+must distinguish restoring a lost wallet from importing another phone's live
+send state. See [#57](https://github.com/synonymdev/vss-rust-client-ffi/issues/57).
+
+For `METADATA`, keep `hwWalletNames` as a map of wallet IDs to strings.
+Store each rename as a name and Unix time in milliseconds together in
+`hwWalletRenames`. An older writer can forward the record while changing the
+legacy name. The next merge uses the name in the record.
 
 ```json
-{"hwWalletNames":{"w1":"Cold wallet"},"hwWalletNameUpdatedAt":{"w1":1797500000000}}
+{
+  "hwWalletNames": {"w1": "Cold wallet"},
+  "hwWalletRenames": {"w1": {"name": "Cold wallet", "updatedAt": 1797500000000}}
+}
 ```
 
-The later timestamp wins per wallet. A dated name takes precedence over an
-undated one. Equal times or two undated names keep the local name. Ignore
-invalid timestamps and timestamps without a matching name. Backup `createdAt`
-changes on unrelated writes and cannot establish when a rename happened.
+An edit requires a string name, an unsigned integer time and a string entry
+for that wallet in the same copy's legacy map. The latest valid edit wins per
+wallet and updates both maps. Equal times favor the local edit. Without valid
+edits the local name wins when present.
 
-Both apps must persist the timestamp with the name, set it only on edits,
-and apply merged names, timestamps and settled transfers even for known IDs.
-Until both apps do this, an older client may omit timestamps and renames
-cannot be reliably ordered across devices.
+Both apps must save and apply the merged records. On a rename, advance the
+wallet's last known time even if the clock moved backwards. Use the greater
+of the current time and the previous time plus one millisecond, checking for
+overflow. Never advance the time for unrelated writes. This cannot order
+unseen concurrent edits reliably across skewed clocks. Older clients that
+drop unknown fields can still lose rename history.
 
 ### Conditional backup transactions
 
