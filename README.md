@@ -29,34 +29,36 @@ cargo build --release
 
 ### Merging Bitkit backups
 
-`vss_merge_json(category, local, stored)` returns the JSON to apply locally
-and upload. A conditional upload can skip the merge for a known digest.
-Apply changes to known IDs as well as new ones.
+Save merged changes before `merge` returns success, including settlements
+and renames for IDs the phone already knows. Return `Failed` if saving
+fails. The client remembers a successful merge even if the subsequent
+write fails. A retry or a later upload with a known digest can call
+`build` without `merge`, including after a restart.
 
 For `WALLET`, a settled transfer replaces a pending row with the same `id`,
-including its settlement details. A phone holding only allowance checks can
-send empty collections. Empty `groups`, `journal`, `autoPaidRequestIds` and
-`autoPaidSatsByAllowance` keep the corresponding stored collections independently.
-Nonempty local collections win. Combine `presentedProposalIds` and
-`notifiedRequestIds` from both copies. A local empty `unannouncedOfferIds`
+including its settlement details. Combine `presentedProposalIds` and
+`notifiedRequestIds` across copies. A local empty `unannouncedOfferIds`
 list still clears dismissed offers.
 
-For an identity held only for allowance checks, keep imported history in
-a separate backup copy. Never feed its journal into local payment processing.
+Handle `groups`, `journal`, `autoPaidRequestIds` and `autoPaidSatsByAllowance`
+independently for each allowance identity. Keep imported history in a
+separate backup copy scoped to that wallet. Never process another phone's
+journal as local payments.
 
-1. Pass the phone's own collections to `vss_merge_json`, leaving them empty
-   where it has only checks. Passing the saved copy as local would let stale
-   history override a newer upload from the other phone.
-2. Replace the backup copy for that identity with the merged history before
-   returning success from `merge`. If saving fails, return `Failed`. The
-   client remembers a successful merge even if the subsequent write fails.
-3. In `build`, include the saved history alongside current checks even when
-   `merge` was skipped. Keep it across restarts with the wallet's backup state.
+1. Pass the phone's own collections to `vss_merge_json(category, local, stored)`.
+   A nonempty local collection wins. Keep missing local history empty here
+   so a saved copy cannot override a newer collection from storage.
+2. When the phone lacks a collection, refresh its backup copy from a nonempty
+   merged result. If the result is empty or missing, retain the last saved
+   value. Older writers can upload empty lists or maps.
+3. In every `build`, use each nonempty local collection and fill each gap
+   from the saved copy. Adding a local group must still preserve an imported
+   journal, request IDs and totals.
 
-Test a second upload with the saved digest and a retry after a rejected first
-write in the same process. Both must preserve the history. Then have the
-other phone append a group and a journal entry and update its auto-paid
-totals. Verify the next upload from the checks-only phone keeps those updates.
+Test consecutive uploads with the saved digest and a same-process retry
+after a rejected first write. Both must preserve settlements and history.
+Then test a newer upload from the other phone, an empty legacy upload and
+the first local group. Check each collection separately.
 
 The existing payment recovery rule remains in place. If the local active
 on-chain attempt is missing or null, the merge can recover a stored attempt
