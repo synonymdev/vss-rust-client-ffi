@@ -1,4 +1,5 @@
 use super::*;
+mod ffi;
 mod preparation;
 mod reconciliation;
 use bitcoin::{

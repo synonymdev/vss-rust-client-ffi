@@ -406,6 +406,22 @@ private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
+    typealias FfiType = UInt32
+    typealias SwiftType = UInt32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
     typealias FfiType = UInt64
     typealias SwiftType = UInt64
@@ -517,6 +533,343 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
         writeBytes(&buf, value)
     }
 }
+
+
+
+
+/**
+ * An observation bound to one native session. Deliberately not serializable or
+ * Debug: it can contain a complete plaintext wallet and is not remote authority.
+ */
+public protocol BackupReadObservationProtocol: AnyObject, Sendable {
+
+    /**
+     * What was read, or None for an explicit missing key. Holds no plaintext.
+     */
+    func details() throws  -> BackupReadDetails?
+
+    /**
+     * The decrypted plaintext, or None for an explicit missing key. Never log it.
+     */
+    func value() throws  -> Data?
+
+}
+/**
+ * An observation bound to one native session. Deliberately not serializable or
+ * Debug: it can contain a complete plaintext wallet and is not remote authority.
+ */
+open class BackupReadObservation: BackupReadObservationProtocol, @unchecked Sendable {
+    fileprivate let pointer: UnsafeMutableRawPointer!
+
+    /// Used to instantiate a [FFIObject] without an actual pointer, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoPointer {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromRawPointer pointer: UnsafeMutableRawPointer) {
+        self.pointer = pointer
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noPointer: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing [Pointer] the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noPointer: NoPointer) {
+        self.pointer = nil
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiClonePointer() -> UnsafeMutableRawPointer {
+        return try! rustCall { uniffi_vss_rust_client_ffi_fn_clone_backupreadobservation(self.pointer, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        guard let pointer = pointer else {
+            return
+        }
+
+        try! rustCall { uniffi_vss_rust_client_ffi_fn_free_backupreadobservation(pointer, $0) }
+    }
+
+
+
+
+    /**
+     * What was read, or None for an explicit missing key. Holds no plaintext.
+     */
+open func details()throws  -> BackupReadDetails?  {
+    return try  FfiConverterOptionTypeBackupReadDetails.lift(try rustCallWithError(FfiConverterTypeBackupReadError_lift) {
+    uniffi_vss_rust_client_ffi_fn_method_backupreadobservation_details(self.uniffiClonePointer(),$0
+    )
+})
+}
+
+    /**
+     * The decrypted plaintext, or None for an explicit missing key. Never log it.
+     */
+open func value()throws  -> Data?  {
+    return try  FfiConverterOptionData.lift(try rustCallWithError(FfiConverterTypeBackupReadError_lift) {
+    uniffi_vss_rust_client_ffi_fn_method_backupreadobservation_value(self.uniffiClonePointer(),$0
+    )
+})
+}
+
+
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBackupReadObservation: FfiConverter {
+
+    typealias FfiType = UnsafeMutableRawPointer
+    typealias SwiftType = BackupReadObservation
+
+    public static func lift(_ pointer: UnsafeMutableRawPointer) throws -> BackupReadObservation {
+        return BackupReadObservation(unsafeFromRawPointer: pointer)
+    }
+
+    public static func lower(_ value: BackupReadObservation) -> UnsafeMutableRawPointer {
+        return value.uniffiClonePointer()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BackupReadObservation {
+        let v: UInt64 = try readInt(&buf)
+        // The Rust code won't compile if a pointer won't fit in a UInt64.
+        // We have to go via `UInt` because that's the thing that's the size of a pointer.
+        let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: v))
+        if (ptr == nil) {
+            throw UniffiInternalError.unexpectedNullPointer
+        }
+        return try lift(ptr!)
+    }
+
+    public static func write(_ value: BackupReadObservation, into buf: inout [UInt8]) {
+        // This fiddling is because `Int` is the thing that's the same size as a pointer.
+        // The Rust code won't compile if a pointer won't fit in a `UInt64`.
+        writeInt(&buf, UInt64(bitPattern: Int64(Int(bitPattern: lower(value)))))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackupReadObservation_lift(_ pointer: UnsafeMutableRawPointer) throws -> BackupReadObservation {
+    return try FfiConverterTypeBackupReadObservation.lift(pointer)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackupReadObservation_lower(_ value: BackupReadObservation) -> UnsafeMutableRawPointer {
+    return FfiConverterTypeBackupReadObservation.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Captures both clients directly from one wallet seed, never from global slots.
+ * Revocation is permanent. It rejects new reads and discards pending results,
+ * but cannot preempt every already-admitted transport poll or revoke a previously
+ * borrowed or copied plaintext value.
+ * No method writes, authorizes migration, or proves multi-object coherence.
+ */
+public protocol BackupReadSessionProtocol: AnyObject, Sendable {
+
+    /**
+     * One bounded read of `target`, bound to this session.
+     */
+    func read(target: BackupReadTarget, maxResponseBytes: UInt32) async throws  -> BackupReadObservation
+
+    /**
+     * Permanent: rejects new reads and discards pending results.
+     */
+    func revoke()
+
+}
+/**
+ * Captures both clients directly from one wallet seed, never from global slots.
+ * Revocation is permanent. It rejects new reads and discards pending results,
+ * but cannot preempt every already-admitted transport poll or revoke a previously
+ * borrowed or copied plaintext value.
+ * No method writes, authorizes migration, or proves multi-object coherence.
+ */
+open class BackupReadSession: BackupReadSessionProtocol, @unchecked Sendable {
+    fileprivate let pointer: UnsafeMutableRawPointer!
+
+    /// Used to instantiate a [FFIObject] without an actual pointer, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoPointer {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromRawPointer pointer: UnsafeMutableRawPointer) {
+        self.pointer = pointer
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noPointer: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing [Pointer] the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noPointer: NoPointer) {
+        self.pointer = nil
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiClonePointer() -> UnsafeMutableRawPointer {
+        return try! rustCall { uniffi_vss_rust_client_ffi_fn_clone_backupreadsession(self.pointer, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        guard let pointer = pointer else {
+            return
+        }
+
+        try! rustCall { uniffi_vss_rust_client_ffi_fn_free_backupreadsession(pointer, $0) }
+    }
+
+
+    /**
+     * Builds both original-domain clients from the 64-byte BIP39 seed. Named
+     * `connect`, not `new`: Kotlin bindings drop an async primary constructor.
+     * `key_domain` signs LNURL-auth for that domain, as the clients' constructors do.
+     */
+public static func connect(baseUrl: String, storeId: String, lnurlAuthServerUrl: String, seed: Data, keyDomain: String? = nil)async throws  -> BackupReadSession  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_vss_rust_client_ffi_fn_constructor_backupreadsession_connect(FfiConverterString.lower(baseUrl),FfiConverterString.lower(storeId),FfiConverterString.lower(lnurlAuthServerUrl),FfiConverterData.lower(seed),FfiConverterOptionString.lower(keyDomain)
+                )
+            },
+            pollFunc: ffi_vss_rust_client_ffi_rust_future_poll_pointer,
+            completeFunc: ffi_vss_rust_client_ffi_rust_future_complete_pointer,
+            freeFunc: ffi_vss_rust_client_ffi_rust_future_free_pointer,
+            liftFunc: FfiConverterTypeBackupReadSession_lift,
+            errorHandler: FfiConverterTypeBackupReadError_lift
+        )
+}
+
+
+
+    /**
+     * One bounded read of `target`, bound to this session.
+     */
+open func read(target: BackupReadTarget, maxResponseBytes: UInt32)async throws  -> BackupReadObservation  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_vss_rust_client_ffi_fn_method_backupreadsession_read(
+                    self.uniffiClonePointer(),
+                    FfiConverterTypeBackupReadTarget_lower(target),FfiConverterUInt32.lower(maxResponseBytes)
+                )
+            },
+            pollFunc: ffi_vss_rust_client_ffi_rust_future_poll_pointer,
+            completeFunc: ffi_vss_rust_client_ffi_rust_future_complete_pointer,
+            freeFunc: ffi_vss_rust_client_ffi_rust_future_free_pointer,
+            liftFunc: FfiConverterTypeBackupReadObservation_lift,
+            errorHandler: FfiConverterTypeBackupReadError_lift
+        )
+}
+
+    /**
+     * Permanent: rejects new reads and discards pending results.
+     */
+open func revoke()  {try! rustCall() {
+    uniffi_vss_rust_client_ffi_fn_method_backupreadsession_revoke(self.uniffiClonePointer(),$0
+    )
+}
+}
+
+
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBackupReadSession: FfiConverter {
+
+    typealias FfiType = UnsafeMutableRawPointer
+    typealias SwiftType = BackupReadSession
+
+    public static func lift(_ pointer: UnsafeMutableRawPointer) throws -> BackupReadSession {
+        return BackupReadSession(unsafeFromRawPointer: pointer)
+    }
+
+    public static func lower(_ value: BackupReadSession) -> UnsafeMutableRawPointer {
+        return value.uniffiClonePointer()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BackupReadSession {
+        let v: UInt64 = try readInt(&buf)
+        // The Rust code won't compile if a pointer won't fit in a UInt64.
+        // We have to go via `UInt` because that's the thing that's the size of a pointer.
+        let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: v))
+        if (ptr == nil) {
+            throw UniffiInternalError.unexpectedNullPointer
+        }
+        return try lift(ptr!)
+    }
+
+    public static func write(_ value: BackupReadSession, into buf: inout [UInt8]) {
+        // This fiddling is because `Int` is the thing that's the same size as a pointer.
+        // The Rust code won't compile if a pointer won't fit in a `UInt64`.
+        writeInt(&buf, UInt64(bitPattern: Int64(Int(bitPattern: lower(value)))))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackupReadSession_lift(_ pointer: UnsafeMutableRawPointer) throws -> BackupReadSession {
+    return try FfiConverterTypeBackupReadSession.lift(pointer)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackupReadSession_lower(_ value: BackupReadSession) -> UnsafeMutableRawPointer {
+    return FfiConverterTypeBackupReadSession.lower(value)
+}
+
+
 
 
 
@@ -743,6 +1096,118 @@ public func FfiConverterTypeVssMergeHandler_lower(_ value: VssMergeHandler) -> U
 }
 
 
+
+
+/**
+ * What an exported observation read, without its plaintext, so printing this
+ * record (Kotlin data classes print every field) exposes no backup. Its store ID
+ * and keys still identify the wallet: do not log it.
+ * Read the plaintext with `BackupReadObservation.value()`.
+ */
+public struct BackupReadDetails {
+    public var key: String
+    public var storeId: String
+    public var storageKey: String
+    /**
+     * Lowercase, 64-character hexadecimal SHA-256 of exact stored envelope bytes.
+     */
+    public var envelopeSha256: String
+    /**
+     * Actual outer server version, not the legacy envelope's embedded -1 sentinel.
+     */
+    public var version: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, storeId: String, storageKey: String,
+        /**
+         * Lowercase, 64-character hexadecimal SHA-256 of exact stored envelope bytes.
+         */envelopeSha256: String,
+        /**
+         * Actual outer server version, not the legacy envelope's embedded -1 sentinel.
+         */version: Int64) {
+        self.key = key
+        self.storeId = storeId
+        self.storageKey = storageKey
+        self.envelopeSha256 = envelopeSha256
+        self.version = version
+    }
+}
+
+#if compiler(>=6)
+extension BackupReadDetails: Sendable {}
+#endif
+
+
+extension BackupReadDetails: Equatable, Hashable {
+    public static func ==(lhs: BackupReadDetails, rhs: BackupReadDetails) -> Bool {
+        if lhs.key != rhs.key {
+            return false
+        }
+        if lhs.storeId != rhs.storeId {
+            return false
+        }
+        if lhs.storageKey != rhs.storageKey {
+            return false
+        }
+        if lhs.envelopeSha256 != rhs.envelopeSha256 {
+            return false
+        }
+        if lhs.version != rhs.version {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(key)
+        hasher.combine(storeId)
+        hasher.combine(storageKey)
+        hasher.combine(envelopeSha256)
+        hasher.combine(version)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBackupReadDetails: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BackupReadDetails {
+        return
+            try BackupReadDetails(
+                key: FfiConverterString.read(from: &buf),
+                storeId: FfiConverterString.read(from: &buf),
+                storageKey: FfiConverterString.read(from: &buf),
+                envelopeSha256: FfiConverterString.read(from: &buf),
+                version: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BackupReadDetails, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterString.write(value.storeId, into: &buf)
+        FfiConverterString.write(value.storageKey, into: &buf)
+        FfiConverterString.write(value.envelopeSha256, into: &buf)
+        FfiConverterInt64.write(value.version, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackupReadDetails_lift(_ buf: RustBuffer) throws -> BackupReadDetails {
+    return try FfiConverterTypeBackupReadDetails.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackupReadDetails_lower(_ value: BackupReadDetails) -> RustBuffer {
+    return FfiConverterTypeBackupReadDetails.lower(value)
+}
 
 
 /**
@@ -1267,6 +1732,250 @@ public func FfiConverterTypeVssSlot_lift(_ buf: RustBuffer) throws -> VssSlot {
 public func FfiConverterTypeVssSlot_lower(_ value: VssSlot) -> RustBuffer {
     return FfiConverterTypeVssSlot.lower(value)
 }
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Credential/derivation domain, independent of textual store identity.
+ */
+
+public enum BackupDomain {
+
+    case app
+    case ldk
+}
+
+
+#if compiler(>=6)
+extension BackupDomain: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBackupDomain: FfiConverterRustBuffer {
+    typealias SwiftType = BackupDomain
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BackupDomain {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .app
+
+        case 2: return .ldk
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BackupDomain, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .app:
+            writeInt(&buf, Int32(1))
+
+
+        case .ldk:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackupDomain_lift(_ buf: RustBuffer) throws -> BackupDomain {
+    return try FfiConverterTypeBackupDomain.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackupDomain_lower(_ value: BackupDomain) -> RustBuffer {
+    return FfiConverterTypeBackupDomain.lower(value)
+}
+
+
+extension BackupDomain: Equatable, Hashable {}
+
+
+
+
+
+
+
+public enum BackupReadError: Swift.Error {
+
+
+
+    case Revoked
+    case DifferentOwner
+    case Read(VssError
+    )
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBackupReadError: FfiConverterRustBuffer {
+    typealias SwiftType = BackupReadError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BackupReadError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+
+
+
+        case 1: return .Revoked
+        case 2: return .DifferentOwner
+        case 3: return .Read(
+            try FfiConverterTypeVssError.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BackupReadError, into buf: inout [UInt8]) {
+        switch value {
+
+
+
+
+
+        case .Revoked:
+            writeInt(&buf, Int32(1))
+
+
+        case .DifferentOwner:
+            writeInt(&buf, Int32(2))
+
+
+        case let .Read(v1):
+            writeInt(&buf, Int32(3))
+            FfiConverterTypeVssError.write(v1, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackupReadError_lift(_ buf: RustBuffer) throws -> BackupReadError {
+    return try FfiConverterTypeBackupReadError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackupReadError_lower(_ value: BackupReadError) -> RustBuffer {
+    return FfiConverterTypeBackupReadError.lower(value)
+}
+
+
+extension BackupReadError: Equatable, Hashable {}
+
+
+
+
+extension BackupReadError: Foundation.LocalizedError {
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+}
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * The original logical address, retained even for an explicit missing-key result.
+ */
+
+public enum BackupReadTarget {
+
+    case app(key: String
+    )
+    /**
+     * The existing ldk-node V1 namespace. Absence does not rule out older V0 storage.
+     */
+    case ldk(key: String, namespace: LdkNamespace
+    )
+}
+
+
+#if compiler(>=6)
+extension BackupReadTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBackupReadTarget: FfiConverterRustBuffer {
+    typealias SwiftType = BackupReadTarget
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BackupReadTarget {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .app(key: try FfiConverterString.read(from: &buf)
+        )
+
+        case 2: return .ldk(key: try FfiConverterString.read(from: &buf), namespace: try FfiConverterTypeLdkNamespace.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BackupReadTarget, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .app(key):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(key, into: &buf)
+
+
+        case let .ldk(key,namespace):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(key, into: &buf)
+            FfiConverterTypeLdkNamespace.write(namespace, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackupReadTarget_lift(_ buf: RustBuffer) throws -> BackupReadTarget {
+    return try FfiConverterTypeBackupReadTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBackupReadTarget_lower(_ value: BackupReadTarget) -> RustBuffer {
+    return FfiConverterTypeBackupReadTarget.lower(value)
+}
+
+
+extension BackupReadTarget: Equatable, Hashable {}
+
+
+
+
+
 
 
 /**
@@ -1963,6 +2672,30 @@ fileprivate struct FfiConverterOptionData: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterData.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeBackupReadDetails: FfiConverterRustBuffer {
+    typealias SwiftType = BackupReadDetails?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBackupReadDetails.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBackupReadDetails.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -2858,10 +3591,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_store() != 42494) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_vss_rust_client_ffi_checksum_method_backupreadobservation_details() != 36420) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_vss_rust_client_ffi_checksum_method_backupreadobservation_value() != 1684) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_vss_rust_client_ffi_checksum_method_backupreadsession_read() != 31318) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_vss_rust_client_ffi_checksum_method_backupreadsession_revoke() != 8428) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_vss_rust_client_ffi_checksum_method_vssmergehandler_merge() != 51042) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_method_vssmergehandler_build() != 10219) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_vss_rust_client_ffi_checksum_constructor_backupreadsession_connect() != 28537) {
         return InitializationResult.apiChecksumMismatch
     }
 

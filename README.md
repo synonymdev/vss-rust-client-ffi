@@ -78,14 +78,13 @@ log the receipt or its plaintext. Replacing or shutting down the global client
 does not retarget or necessarily cancel an in-flight read. No backup format,
 reader/writer fence, or app activation is enabled by this API.
 
-This operation and its record are not exported through UniFFI. The checked-in
-Swift package and regenerated interfaces continue to match the released API.
-Swift/Kotlin availability requires a coordinated SDK release that adds the exports,
-regenerates the interfaces, and publishes their matching native binaries. The
-crate currently produces static and dynamic libraries, not a Rust dependency
-library; this is a Rust source API, not a new distributed SDK entry point.
+`vss_get_with_receipt` stays a Rust source API, not exported through UniFFI.
+The apps read through the exported `BackupReadSession` below.
 
-### Retained backup read session (Rust source preparation)
+The checked-in Swift interface is ahead of the binary `Package.swift` pins until
+the next release publishes binaries with these exports.
+
+### Retained backup read session (exported)
 
 `BackupReadSession` constructs the app and dedicated LDK clients from one full
 wallet seed and one endpoint/store/auth configuration. It preserves the truncated
@@ -110,12 +109,28 @@ physical principal identity, and sequential reads do not prove a coherent archiv
 App lifecycle drains, authoritative principal mapping, old-reader/writer exclusion
 and conditional migration remain separate prerequisites.
 
-These types and methods have no UniFFI export. Like the earlier receipt primitive,
-they are in-crate Rust source preparation: this package still emits only static
-and dynamic libraries, not a downstream Cargo `rlib`. Released Swift/Kotlin
-interfaces, binary tags and checksums are unchanged. No migration or writer is
-activated by creating or reading a session. Do not log observations or plaintext.
+The session is exported through UniFFI as the `BackupReadSession` object: the async
+`connect` constructor (`BackupReadSession.connect(...)` in Swift and Kotlin) taking
+the base URL, store ID, LNURL-auth URL, the 64-byte BIP39 seed and an optional
+`keyDomain` to sign LNURL-auth for,
+`revoke()` and async `read(target, maxResponseBytes)`. Observations stay opaque
+`BackupReadObservation` objects, so the revocation check keeps running in Rust.
+On an observation, `details()` returns what was read (`BackupReadDetails`, with no
+plaintext, though its store ID and keys identify the wallet, so do not log it either) and `value()` returns the plaintext;
+both return nothing for an explicit missing key and fail once its session is
+revoked or released, so keep the session until you are done with its observations.
+A pending read keeps a released session alive, so call `revoke()` before `close()`
+when its observations must stop answering at once. No migration or writer is activated by creating or reading a session.
+Do not log observations or plaintext.
 
+- `connect` and `read` block their calling thread until they finish, `read` for
+  up to ten seconds, longer while other library calls run first. On Kotlin, call
+  them from `Dispatchers.IO`.
+- `revoke()` ends pending reads only when called from a thread those reads are
+  not blocking.
+- Like the library's other calls, cancelling the Swift task or Kotlin coroutine
+  does not stop a call, and a cancelled Kotlin `connect` or `read` can keep its
+  native result in memory. Call `revoke()` to end a session's pending reads.
 
 ### Original-wallet migration status (Rust source preparation)
 

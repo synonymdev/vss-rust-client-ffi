@@ -4,6 +4,7 @@ use crate::{LdkNamespace, LdkVssClient, MigrationState, VssClient, VssError, Vss
 use std::sync::Arc;
 use tokio::sync::watch;
 
+mod ffi;
 mod preparation;
 pub use preparation::{
     MigrationHeadInput, MigrationPreparation, MigrationPreparationError, MigrationReconciliation,
@@ -24,6 +25,7 @@ pub struct BackupReadConfig {
 }
 
 /// The original logical address, retained even for an explicit missing-key result.
+#[derive(uniffi::Enum)]
 pub enum BackupReadTarget {
     App {
         key: String,
@@ -35,7 +37,7 @@ pub enum BackupReadTarget {
     },
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum BackupReadError {
     #[error("The backup read session was revoked")]
     Revoked,
@@ -46,7 +48,7 @@ pub enum BackupReadError {
 }
 
 /// Credential/derivation domain, independent of textual store identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum BackupDomain {
     App,
     Ldk,
@@ -69,6 +71,7 @@ impl MigrationObservation {
 
 /// An observation bound to one native session. Deliberately not serializable or
 /// Debug: it can contain a complete plaintext wallet and is not remote authority.
+#[derive(uniffi::Object)]
 pub struct BackupReadObservation {
     owner: Arc<watch::Sender<bool>>,
     target: BackupReadTarget,
@@ -81,6 +84,13 @@ impl BackupReadObservation {
     pub fn target(&self) -> &BackupReadTarget {
         &self.target
     }
+
+    fn checked_receipt(&self) -> Result<Option<&VssReadReceipt>, BackupReadError> {
+        if *self.owner.borrow() {
+            return Err(BackupReadError::Revoked);
+        }
+        Ok(self.receipt.as_ref())
+    }
 }
 
 /// Captures both clients directly from one wallet seed, never from global slots.
@@ -88,6 +98,7 @@ impl BackupReadObservation {
 /// but cannot preempt every already-admitted transport poll or revoke a previously
 /// borrowed or copied plaintext value.
 /// No method writes, authorizes migration, or proves multi-object coherence.
+#[derive(uniffi::Object)]
 pub struct BackupReadSession {
     app: VssClient,
     ldk: LdkVssClient,

@@ -17,6 +17,33 @@ pub struct VssReadReceipt {
     pub version: i64,
 }
 
+/// What an exported observation read, without its plaintext, so printing this
+/// record (Kotlin data classes print every field) exposes no backup. Its store ID
+/// and keys still identify the wallet: do not log it.
+/// Read the plaintext with `BackupReadObservation.value()`.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct BackupReadDetails {
+    pub key: String,
+    pub store_id: String,
+    pub storage_key: String,
+    /// Lowercase, 64-character hexadecimal SHA-256 of exact stored envelope bytes.
+    pub envelope_sha256: String,
+    /// Actual outer server version, not the legacy envelope's embedded -1 sentinel.
+    pub version: i64,
+}
+
+impl From<&VssReadReceipt> for BackupReadDetails {
+    fn from(receipt: &VssReadReceipt) -> Self {
+        Self {
+            key: receipt.key.clone(),
+            store_id: receipt.store_id.clone(),
+            storage_key: receipt.storage_key.clone(),
+            envelope_sha256: receipt.envelope_sha256.clone(),
+            version: receipt.version,
+        }
+    }
+}
+
 #[derive(Debug, Clone, uniffi::Record, Serialize, Deserialize)]
 pub struct VssItem {
     pub key: String,

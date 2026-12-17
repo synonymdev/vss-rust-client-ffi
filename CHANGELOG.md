@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Export `BackupReadSession` through UniFFI: one wallet's app and LDK reads with receipts, bound to the session that made them.
 - LNURL-auth with a key domain refuses a callback that is not a success, even when its body carries a token.
 - Android: the native library is built for size (opt-level `z`, LTO, one codegen unit), so its arm64 library shrinks from 4.7 MB to 2.8 MB and its armeabi-v7a library from 3.0 MB to 2.0 MB.
 
