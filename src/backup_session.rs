@@ -10,6 +10,8 @@ pub struct BackupReadConfig {
     pub base_url: String,
     pub store_id: String,
     pub lnurl_auth_server_url: String,
+    /// LNURL-auth key domain, as the app's clients use it; `None` keeps the auth server's.
+    pub key_domain: Option<String>,
 }
 
 /// The original logical address, retained even for an explicit missing-key result.
@@ -87,6 +89,7 @@ impl BackupReadSession {
             config.store_id.clone(),
             seed,
             config.lnurl_auth_server_url.clone(),
+            config.key_domain.clone(),
         )
         .await?;
         let ldk = LdkVssClient::new_with_lnurl_auth(
@@ -94,6 +97,7 @@ impl BackupReadSession {
             config.store_id,
             seed,
             config.lnurl_auth_server_url,
+            config.key_domain,
         )
         .await?;
         Ok(Self {
