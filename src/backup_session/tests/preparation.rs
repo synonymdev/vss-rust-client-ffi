@@ -614,3 +614,44 @@ async fn an_object_read_during_a_pending_app_status_needs_a_fresh_read() {
     assert_invalid(session.prepare_migration(input(&early)));
     assert!(session.prepare_migration(input(&fresh)).is_ok());
 }
+
+#[tokio::test]
+async fn an_older_app_status_finishing_last_keeps_the_newer_one_usable() {
+    let fixture = Fixture::new().await;
+    let session = fixture.session([42; 64]).await;
+    fixture.app_object(&session).await;
+    let (go, wait) = tokio::sync::oneshot::channel::<()>();
+    let mut older = Box::pin(session.migration_observation(BackupDomain::App, async {
+        wait.await.unwrap();
+        session.app.read_migration_state().await
+    }));
+    std::future::poll_fn(|cx| {
+        assert!(std::future::Future::poll(older.as_mut(), cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    let newer = session
+        .read_migration_state(BackupDomain::App)
+        .await
+        .unwrap();
+    go.send(()).unwrap();
+    older.await.unwrap();
+    let ldk_status = session
+        .read_migration_state(BackupDomain::Ldk)
+        .await
+        .unwrap();
+    let archive = session.read(app(), 4096).await.unwrap();
+    assert!(session
+        .prepare_migration(MigrationPreparation {
+            migration_id: ID,
+            app_status: &newer,
+            ldk_status: &ldk_status,
+            archive: &archive,
+            initial_head: MigrationHeadInput {
+                key: "backup/head/v1",
+                value: b"coherent app snapshot",
+            },
+            components: &[],
+        })
+        .is_ok());
+}

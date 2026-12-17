@@ -18,6 +18,7 @@ pub struct BackupReadConfig {
     pub store_id: String,
     pub lnurl_auth_server_url: String,
     /// LNURL-auth key domain, as the app's clients use it; `None` keeps the auth server's.
+    /// With `None`, vss-client-ng's provider takes a token even from a refused callback.
     pub key_domain: Option<String>,
 }
 
@@ -203,11 +204,35 @@ impl BackupReadSession {
         domain: BackupDomain,
         read: impl std::future::Future<Output = Result<MigrationState, VssError>>,
     ) -> Result<MigrationObservation, BackupReadError> {
+        match self.migration_observation_if(domain, || true, read).await? {
+            Some(observation) => Ok(observation),
+            None => unreachable!("an unconditional status read always starts"),
+        }
+    }
+
+    /// Starts the read only if `precondition` holds at the moment its revision
+    /// replaces the domain's current one, checked under that domain's lock.
+    /// Returns `None`, with nothing started, when it does not hold.
+    async fn migration_observation_if(
+        &self,
+        domain: BackupDomain,
+        precondition: impl FnOnce() -> bool,
+        read: impl std::future::Future<Output = Result<MigrationState, VssError>>,
+    ) -> Result<Option<MigrationObservation>, BackupReadError> {
         let mut cancellation = self.revoked.subscribe();
         self.ensure_active()?;
         // Pending, failed and abandoned reads invalidate earlier preparation.
         let revision = Arc::new(());
-        self.migration_revisions[domain.index()].send_replace(Arc::clone(&revision));
+        let started = self.migration_revisions[domain.index()].send_if_modified(|current| {
+            if !precondition() {
+                return false;
+            }
+            *current = Arc::clone(&revision);
+            true
+        });
+        if !started {
+            return Ok(None);
+        }
         let state = tokio::select! {
             biased;
             _ = cancellation.changed() => return Err(BackupReadError::Revoked),
@@ -215,15 +240,26 @@ impl BackupReadSession {
         };
         self.ensure_active()?;
         let state = state?;
+        // Only the current read settles: an older read finishing last must not
+        // replace a newer one's revision.
         if domain == BackupDomain::App {
-            self.app_status_settled.send_replace(Arc::clone(&revision));
+            self.app_status_settled.send_if_modified(|settled| {
+                let current = Arc::ptr_eq(
+                    &self.migration_revisions[domain.index()].borrow(),
+                    &revision,
+                );
+                if current {
+                    *settled = Arc::clone(&revision);
+                }
+                current
+            });
         }
-        Ok(MigrationObservation {
+        Ok(Some(MigrationObservation {
             owner: Arc::clone(&self.revoked),
             revision,
             domain,
             state,
-        })
+        }))
     }
 
     /// Local observation access only. A future mutation must freshly and atomically

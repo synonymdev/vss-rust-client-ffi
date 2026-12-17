@@ -191,13 +191,20 @@ impl KeyDomainLnurlAuthProvider {
         if !status.is_success() {
             let error = match lnurl_auth_response.ok().and_then(|r| r.reason) {
                 Some(reason) => format!("LNURL Auth failed, reason is: {}", reason.escape_debug()),
-                // A server failure with no reason is a failed request, not a refusal.
-                None if status.is_server_error() => {
+                None if matches!(
+                    status,
+                    reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+                ) =>
+                {
+                    format!("LNURL Auth callback was refused with status {status}")
+                }
+                // Any other failure with no reason, such as a rate limit or a server
+                // error, is a failed request, not a refusal.
+                None => {
                     return Err(VssHeaderProviderError::RequestError {
                         error: format!("LNURL Auth callback failed with status {status}"),
                     });
                 }
-                None => format!("LNURL Auth callback was refused with status {status}"),
             };
             return Err(VssHeaderProviderError::AuthorizationError { error });
         }

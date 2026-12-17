@@ -64,7 +64,8 @@ pub(super) fn valid_key(key: &str) -> Result<(), MigrationPreparationError> {
 
 // Proposed encoding: vss-server stores `proposal_sha256` as 32 opaque bytes and does
 // not compute it yet, so a future commit route must use this exact layout:
-// - the domain string `vss-store-migration-v1\0`, then the migration ID;
+// - the domain string `vss-store-migration-v1\0` as raw bytes with no length
+//   prefix, then the migration ID;
 // - a u32 big-endian store count, then per store its principal, store ID and
 //   i64 big-endian expected epoch (0);
 // - per store, a presence byte for the archive, then its key and a presence byte

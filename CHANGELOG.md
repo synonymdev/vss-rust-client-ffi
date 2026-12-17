@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- LNURL-auth with a key domain refuses a callback that is not a success, even when its body carries a token. A 401 or 403 is an auth error; any other failure, such as a rate limit, is a network error.
+
 ## 0.5.27 - 2026-12-10
 
 - A delayed slot write no longer replaces a newer copy another process on the same phone wrote, unless the two stamped it in the same millisecond or the clock was just set back by more than 1 s.
