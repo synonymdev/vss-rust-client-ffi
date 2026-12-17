@@ -9,6 +9,7 @@ async fn ffi_session(
         "owned-store".into(),
         format!("{}/auth", fixture.url),
         seed,
+        None,
     )
     .await
 }

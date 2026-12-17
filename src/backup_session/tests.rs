@@ -42,6 +42,7 @@ struct Fixture {
     status_arrived: Arc<Notify>,
     expire_tokens: Arc<AtomicBool>,
     refuse_auth: Arc<AtomicBool>,
+    lnurl_other_host: Arc<AtomicBool>,
     redirect_requests: Arc<AtomicUsize>,
     hold: Arc<Mutex<Option<String>>>,
     received: Arc<Notify>,
@@ -83,6 +84,8 @@ impl Fixture {
         let redirect_requests = Arc::new(AtomicUsize::new(0));
         let expired = expire_tokens.clone();
         let refused = refuse_auth.clone();
+        let lnurl_other_host = Arc::new(AtomicBool::new(false));
+        let other_host = lnurl_other_host.clone();
         let redirected = redirect_requests.clone();
         let status_reply = status_response.clone();
         let status_reads = status_requests.clone();
@@ -166,7 +169,18 @@ impl Fixture {
                     } else {
                         (
                             200,
-                            format!("{base}/callback?k1={}", "01".repeat(32)).into_bytes(),
+                            // Optionally another host than the auth URL's: only a key
+                            // domain signer then completes the challenge.
+                            format!(
+                                "{}/callback?k1={}",
+                                if other_host.load(Ordering::SeqCst) {
+                                    base.replace("localhost", "127.0.0.1")
+                                } else {
+                                    base.clone()
+                                },
+                                "01".repeat(32)
+                            )
+                            .into_bytes(),
                         )
                     }
                 } else if path.starts_with("/callback?") {
@@ -303,6 +317,7 @@ impl Fixture {
             status_arrived,
             expire_tokens,
             refuse_auth,
+            lnurl_other_host,
             redirect_requests,
             hold,
             received,
@@ -312,16 +327,24 @@ impl Fixture {
     }
 
     async fn session(&self, seed: [u8; 64]) -> BackupReadSession {
+        self.session_in(seed, None).await.unwrap()
+    }
+
+    async fn session_in(
+        &self,
+        seed: [u8; 64],
+        key_domain: Option<&str>,
+    ) -> Result<BackupReadSession, VssError> {
         BackupReadSession::new(
             BackupReadConfig {
                 base_url: self.url.clone(),
                 store_id: "owned-store".into(),
                 lnurl_auth_server_url: format!("{}/auth", self.url),
+                key_domain: key_domain.map(str::to_string),
             },
             seed,
         )
         .await
-        .unwrap()
     }
 
     async fn app_object(&self, session: &BackupReadSession) -> KeyValue {
@@ -432,6 +455,29 @@ async fn both_domains_authenticate_and_preserve_legacy_derivations() {
     let keys = fixture.auth_keys.lock().await;
     assert_eq!(keys[0], keys[2]);
     assert_ne!(keys[1], keys[3]);
+}
+
+#[tokio::test]
+async fn both_domains_authenticate_with_a_key_domain() {
+    let fixture = Fixture::new().await;
+    assert!(fixture
+        .session_in([42; 64], Some("bitkit.to"))
+        .await
+        .is_err());
+    let session = fixture
+        .session_in([42; 64], Some("localhost"))
+        .await
+        .unwrap();
+    fixture.app_object(&session).await;
+    fixture.ldk_object(&session, &LdkNamespace::Monitors).await;
+    let app_read = session.read(app(), 4096).await.unwrap();
+    let ldk_read = session
+        .read(ldk(LdkNamespace::Monitors), 4096)
+        .await
+        .unwrap();
+    assert!(session.receipt(&app_read).unwrap().is_some());
+    assert!(session.receipt(&ldk_read).unwrap().is_some());
+    assert_eq!(fixture.auth_keys.lock().await.len(), 2);
 }
 
 #[tokio::test]

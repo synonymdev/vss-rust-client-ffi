@@ -9,12 +9,14 @@ use crate::BackupReadDetails;
 impl BackupReadSession {
     /// Builds both original-domain clients from the 64-byte BIP39 seed. Named
     /// `connect`, not `new`: Kotlin bindings drop an async primary constructor.
-    #[uniffi::constructor(name = "connect")]
+    /// `key_domain` signs LNURL-auth for that domain, as the clients' constructors do.
+    #[uniffi::constructor(name = "connect", default(key_domain = None))]
     pub async fn ffi_new(
         base_url: String,
         store_id: String,
         lnurl_auth_server_url: String,
         seed: Vec<u8>,
+        key_domain: Option<String>,
     ) -> Result<Arc<Self>, BackupReadError> {
         let seed: [u8; 64] = seed.try_into().map_err(|_| VssError::InvalidData {
             error_details: "The seed must be 64 bytes".into(),
@@ -23,6 +25,7 @@ impl BackupReadSession {
             base_url,
             store_id,
             lnurl_auth_server_url,
+            key_domain,
         };
         crate::execute_async!(async move { Ok(Arc::new(Self::new(config, seed).await?)) })
     }
