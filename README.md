@@ -111,7 +111,8 @@ and conditional migration remain separate prerequisites.
 
 The session is exported through UniFFI as the `BackupReadSession` object: the async
 `connect` constructor (`BackupReadSession.connect(...)` in Swift and Kotlin) taking
-the base URL, store ID, LNURL-auth URL and the 64-byte BIP39 seed,
+the base URL, store ID, LNURL-auth URL, the 64-byte BIP39 seed and an optional
+`keyDomain` to sign LNURL-auth for,
 `revoke()` and async `read(target, maxResponseBytes)`. Observations stay opaque
 `BackupReadObservation` objects, so the revocation check keeps running in Rust.
 On an observation, `details()` returns what was read (`BackupReadDetails`, with no
