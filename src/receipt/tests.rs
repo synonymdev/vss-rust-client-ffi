@@ -421,3 +421,16 @@ async fn deadline_includes_credentials_and_held_storage_response() {
     assert_eq!(server.count.load(Ordering::SeqCst), 1);
     server.release.notify_one();
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_completed_after_the_deadline_is_late() {
+    let late = async {
+        tokio::time::advance(TIMEOUT + Duration::from_millis(1)).await;
+        Ok(())
+    };
+    assert!(matches!(
+        within_deadline(late).await,
+        Err(VssError::NetworkError { .. })
+    ));
+    assert!(within_deadline(async { Ok(()) }).await.is_ok());
+}
