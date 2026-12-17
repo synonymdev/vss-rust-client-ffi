@@ -231,6 +231,7 @@ coherent capture/restore remain separate prerequisites; no migration is dispatch
 The candidate server may initialize an empty legacy policy row during a status read.
 This client invokes only status and authentication routes; it does not assert that
 server implementation performs zero database writes.
+
 ### Swift (iOS)
 
 ```swift
