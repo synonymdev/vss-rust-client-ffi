@@ -176,6 +176,7 @@ impl Fixture {
                 base_url: self.url.clone(),
                 store_id: "owned-store".into(),
                 lnurl_auth_server_url: format!("{}/auth", self.url),
+                key_domain: None,
             },
             seed,
         )
