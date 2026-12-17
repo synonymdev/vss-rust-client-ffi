@@ -255,17 +255,24 @@ impl Fixture {
     }
 
     async fn session(&self, seed: [u8; 64]) -> BackupReadSession {
+        self.session_in(seed, None).await.unwrap()
+    }
+
+    async fn session_in(
+        &self,
+        seed: [u8; 64],
+        key_domain: Option<&str>,
+    ) -> Result<BackupReadSession, VssError> {
         BackupReadSession::new(
             BackupReadConfig {
                 base_url: self.url.clone(),
                 store_id: "owned-store".into(),
                 lnurl_auth_server_url: format!("{}/auth", self.url),
-                key_domain: None,
+                key_domain: key_domain.map(str::to_string),
             },
             seed,
         )
         .await
-        .unwrap()
     }
 
     async fn app_object(&self, session: &BackupReadSession) -> KeyValue {
@@ -376,6 +383,29 @@ async fn both_domains_authenticate_and_preserve_legacy_derivations() {
     let keys = fixture.auth_keys.lock().await;
     assert_eq!(keys[0], keys[2]);
     assert_ne!(keys[1], keys[3]);
+}
+
+#[tokio::test]
+async fn both_domains_authenticate_with_a_key_domain() {
+    let fixture = Fixture::new().await;
+    assert!(fixture
+        .session_in([42; 64], Some("bitkit.to"))
+        .await
+        .is_err());
+    let session = fixture
+        .session_in([42; 64], Some("localhost"))
+        .await
+        .unwrap();
+    fixture.app_object(&session).await;
+    fixture.ldk_object(&session, &LdkNamespace::Monitors).await;
+    let app_read = session.read(app(), 4096).await.unwrap();
+    let ldk_read = session
+        .read(ldk(LdkNamespace::Monitors), 4096)
+        .await
+        .unwrap();
+    assert!(session.receipt(&app_read).unwrap().is_some());
+    assert!(session.receipt(&ldk_read).unwrap().is_some());
+    assert_eq!(fixture.auth_keys.lock().await.len(), 2);
 }
 
 #[tokio::test]
