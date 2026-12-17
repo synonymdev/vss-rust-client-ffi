@@ -24,6 +24,8 @@ pub struct BackupReadConfig {
     pub store_id: String,
     pub lnurl_auth_server_url: String,
     /// LNURL-auth key domain, as the app's clients use it; `None` keeps the auth server's.
+    /// With `None`, ordinary reads use vss-client-ng's provider, which takes a token
+    /// even from a refused callback; fresh migration status reads never do.
     pub key_domain: Option<String>,
 }
 
@@ -80,6 +82,8 @@ pub struct BackupReadObservation {
     owner: Arc<watch::Sender<bool>>,
     target: BackupReadTarget,
     receipt: Option<VssReadReceipt>,
+    /// The app status revision current when this read started.
+    app_status_revision: Arc<()>,
 }
 
 impl BackupReadObservation {
@@ -106,6 +110,8 @@ pub struct BackupReadSession {
     ldk: LdkVssClient,
     revoked: Arc<watch::Sender<bool>>,
     migration_revisions: [watch::Sender<Arc<()>>; 2],
+    /// The revision of the last app status read that completed with a state.
+    app_status_settled: watch::Sender<Arc<()>>,
 }
 
 impl BackupReadSession {
@@ -131,6 +137,7 @@ impl BackupReadSession {
             ldk,
             revoked: Arc::new(watch::channel(false).0),
             migration_revisions: std::array::from_fn(|_| watch::channel(Arc::new(())).0),
+            app_status_settled: watch::channel(Arc::new(())).0,
         })
     }
 
@@ -148,6 +155,9 @@ impl BackupReadSession {
     ) -> Result<BackupReadObservation, BackupReadError> {
         let mut cancellation = self.revoked.subscribe();
         self.ensure_active()?;
+        // Only a completed status counts: a read started during a pending status
+        // read is never paired with it.
+        let app_status_revision = Arc::clone(&self.app_status_settled.borrow());
         let read = async {
             match &target {
                 BackupReadTarget::App { key } => {
@@ -173,6 +183,7 @@ impl BackupReadSession {
             owner: Arc::clone(&self.revoked),
             target,
             receipt,
+            app_status_revision,
         })
     }
 
@@ -211,23 +222,62 @@ impl BackupReadSession {
         domain: BackupDomain,
         read: impl std::future::Future<Output = Result<MigrationState, VssError>>,
     ) -> Result<MigrationObservation, BackupReadError> {
+        match self.migration_observation_if(domain, || true, read).await? {
+            Some(observation) => Ok(observation),
+            None => unreachable!("an unconditional status read always starts"),
+        }
+    }
+
+    /// Starts the read only if `precondition` holds at the moment its revision
+    /// replaces the domain's current one, checked under that domain's lock.
+    /// Returns `None`, with nothing started, when it does not hold.
+    async fn migration_observation_if(
+        &self,
+        domain: BackupDomain,
+        precondition: impl FnOnce() -> bool,
+        read: impl std::future::Future<Output = Result<MigrationState, VssError>>,
+    ) -> Result<Option<MigrationObservation>, BackupReadError> {
         let mut cancellation = self.revoked.subscribe();
         self.ensure_active()?;
         // Pending, failed and abandoned reads invalidate earlier preparation.
         let revision = Arc::new(());
-        self.migration_revisions[domain.index()].send_replace(Arc::clone(&revision));
+        let started = self.migration_revisions[domain.index()].send_if_modified(|current| {
+            if !precondition() {
+                return false;
+            }
+            *current = Arc::clone(&revision);
+            true
+        });
+        if !started {
+            return Ok(None);
+        }
         let state = tokio::select! {
             biased;
             _ = cancellation.changed() => return Err(BackupReadError::Revoked),
             result = read => result,
         };
         self.ensure_active()?;
-        Ok(MigrationObservation {
+        let state = state?;
+        // Only the current read settles: an older read finishing last must not
+        // replace a newer one's revision.
+        if domain == BackupDomain::App {
+            self.app_status_settled.send_if_modified(|settled| {
+                let current = Arc::ptr_eq(
+                    &self.migration_revisions[domain.index()].borrow(),
+                    &revision,
+                );
+                if current {
+                    *settled = Arc::clone(&revision);
+                }
+                current
+            });
+        }
+        Ok(Some(MigrationObservation {
             owner: Arc::clone(&self.revoked),
             revision,
             domain,
-            state: state?,
-        })
+            state,
+        }))
     }
 
     /// Local observation access only. A future mutation must freshly and atomically

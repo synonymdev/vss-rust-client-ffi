@@ -80,7 +80,7 @@ impl FreshMigrationReader {
     }
 
     async fn read(&self, store_id: &str) -> Result<MigrationState, VssError> {
-        let provider = crate::lnurl_auth::lnurl_auth_header_provider(
+        let provider = crate::lnurl_auth::fresh_lnurl_auth_header_provider(
             self.signer,
             self.auth_url.clone(),
             self.key_domain.clone(),
@@ -231,7 +231,7 @@ fn digest(value: &[u8]) -> Result<[u8; 32], VssError> {
     value.try_into().map_err(|_| invalid())
 }
 fn valid_identity(value: &str) -> bool {
-    !value.is_empty() && value.chars().count() <= 120
+    !value.is_empty() && value.chars().count() <= 120 && !value.contains('\0')
 }
 fn valid_key(value: &str) -> Result<(), VssError> {
     if value.is_empty()

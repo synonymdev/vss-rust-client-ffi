@@ -104,8 +104,9 @@ impl BackupReadSession {
         let ldk = self.preparation_status(input.ldk_status, BackupDomain::Ldk)?;
         let mut stores = physical_stores(app, ldk)?;
         let app_index = store_index(&stores, BackupDomain::App);
-        stores[app_index].archive = Some(self.prepare_archive(input.archive)?);
-        self.prepare_components(&mut stores, input.components)?;
+        let app_status = &input.app_status.revision;
+        stores[app_index].archive = Some(self.prepare_archive(input.archive, app_status)?);
+        self.prepare_components(&mut stores, input.components, app_status)?;
         stores[app_index].initial_head = Some(self.prepare_head(input.initial_head)?);
         canonical::validate_objects(&mut stores)?;
         let content = PreparedMigrationContent {
@@ -167,8 +168,10 @@ impl BackupReadSession {
     fn prepare_archive(
         &self,
         observation: &BackupReadObservation,
+        app_status: &Arc<()>,
     ) -> Result<MigrationArchive, MigrationPreparationError> {
         let receipt = self.receipt(observation)?;
+        read_after_status(observation, app_status)?;
         if !matches!(&observation.target, BackupReadTarget::App { key } if key == "WALLET") {
             return Err(invalid("Archive must be the original app WALLET"));
         }
@@ -182,6 +185,7 @@ impl BackupReadSession {
         &self,
         stores: &mut [PreparedMigrationStore],
         observations: &[&BackupReadObservation],
+        app_status: &Arc<()>,
     ) -> Result<(), MigrationPreparationError> {
         if observations.len() > 32 {
             return Err(invalid("Too many component observations"));
@@ -190,6 +194,7 @@ impl BackupReadSession {
             let receipt = self
                 .receipt(observation)?
                 .ok_or(invalid("A component is absent"))?;
+            read_after_status(observation, app_status)?;
             if !matches!(observation.target, BackupReadTarget::App { .. }) {
                 return Err(invalid(
                     "LDK operational objects cannot be immutable components",
@@ -233,7 +238,9 @@ impl BackupReadSession {
             )
             .encode_to_vec();
         if value.len() > MAX_HEAD_BYTES {
-            return Err(invalid("Encrypted initial head exceeds server limit"));
+            return Err(invalid(
+                "Encrypted initial head exceeds the proposed 10 MiB limit",
+            ));
         }
         Ok(PreparedMigrationHead {
             key,
@@ -297,6 +304,20 @@ fn invalid(reason: &'static str) -> MigrationPreparationError {
     MigrationPreparationError::InvalidInput {
         reason: reason.into(),
     }
+}
+
+/// App objects must be read under the app status used, so a status read that shows
+/// a new principal always needs fresh object reads, even when the store ID is kept.
+fn read_after_status(
+    observation: &BackupReadObservation,
+    app_status: &Arc<()>,
+) -> Result<(), MigrationPreparationError> {
+    if !Arc::ptr_eq(&observation.app_status_revision, app_status) {
+        return Err(invalid(
+            "App objects must be read after the app status read",
+        ));
+    }
+    Ok(())
 }
 
 impl PreparedMigrationContent {
