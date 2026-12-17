@@ -206,9 +206,9 @@ permit. Read failures, malformed/unsupported responses, remapped providers, mism
 receipts, mixed outcomes, superseding reads and owner revocation remain errors.
 Each read obtains a new token with its captured original signer, even when the ordinary
 provider holds a valid cached token. Fresh authentication failure cannot fall back to
-that token. With a key domain, a callback that is not a success yields no token, even
-when its body carries one. Without a key domain the provider is vss-client-ng's own,
-which still takes a token from a refused callback; VSS still checks that token. The
+that token. A callback that is not a success yields no token, even when its body
+carries one, with or without a key domain; without one, these reads sign as
+vss-client-ng's provider does. The
 ten-second deadline includes authentication; the VSS storage POST has
 no automatic retry or redirect. The inherited LNURL GETs retain their own redirect
 policy and uncapped response parsing within that deadline. Cancellation

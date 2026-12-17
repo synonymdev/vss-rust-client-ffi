@@ -532,31 +532,26 @@ async fn superseded_reconciliation_starts_no_ldk_read() {
 
 #[tokio::test]
 async fn refused_callback_token_never_reconciles() {
-    let (fixture, session, prepared) = prepared_fixture_in(false, true, Some("localhost")).await;
-    let states = receipts(&session, &prepared);
-    // A refusal is an authorization error; a server failure is a failed request.
-    for (status, auth) in [(401, true), (403, true), (429, false), (503, false)] {
-        queue(&fixture, &states).await;
-        fixture.callback_status.store(status, Ordering::SeqCst);
-        let source = match session.reconcile_migration(&prepared).await {
-            Err(MigrationReconciliationError::Read {
-                domain: BackupDomain::App,
-                source: BackupReadError::Read(source),
-            }) => source,
-            other => panic!("status {status}: {other:?}"),
-        };
-        assert_eq!(
-            matches!(source, VssError::AuthError { .. }),
-            auth,
-            "{status}"
-        );
-        assert_eq!(
-            matches!(source, VssError::NetworkError { .. }),
-            !auth,
-            "{status}"
-        );
+    // With and without a key domain, a refusal is an authorization error and any
+    // other failure is a failed request; neither reaches VSS.
+    for key_domain in [Some("localhost"), None] {
+        let (fixture, session, prepared) = prepared_fixture_in(false, true, key_domain).await;
+        let states = receipts(&session, &prepared);
+        for (status, auth) in [(401, true), (403, true), (429, false), (503, false)] {
+            queue(&fixture, &states).await;
+            fixture.callback_status.store(status, Ordering::SeqCst);
+            let source = match session.reconcile_migration(&prepared).await {
+                Err(MigrationReconciliationError::Read {
+                    domain: BackupDomain::App,
+                    source: BackupReadError::Read(source),
+                }) => source,
+                other => panic!("{key_domain:?} status {status}: {other:?}"),
+            };
+            assert_eq!(matches!(source, VssError::AuthError { .. }), auth);
+            assert_eq!(matches!(source, VssError::NetworkError { .. }), !auth);
+        }
+        assert_eq!(fixture.status_requests.lock().await.len(), 2);
     }
-    assert_eq!(fixture.status_requests.lock().await.len(), 2);
 }
 
 #[tokio::test]

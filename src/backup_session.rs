@@ -18,7 +18,8 @@ pub struct BackupReadConfig {
     pub store_id: String,
     pub lnurl_auth_server_url: String,
     /// LNURL-auth key domain, as the app's clients use it; `None` keeps the auth server's.
-    /// With `None`, vss-client-ng's provider takes a token even from a refused callback.
+    /// With `None`, ordinary reads use vss-client-ng's provider, which takes a token
+    /// even from a refused callback; fresh migration status reads never do.
     pub key_domain: Option<String>,
 }
 

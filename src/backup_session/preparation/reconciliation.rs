@@ -37,9 +37,8 @@ impl BackupReadSession {
     /// includes authentication in the ten-second deadline. No storage retry,
     /// redirect, upload, deletion, activation or current-head read occurs here.
     /// The inherited LNURL authentication GETs retain their redirect/body behavior.
-    /// With a key domain, a refused callback yields no token. Without one, the
-    /// provider is vss-client-ng's own and still takes a token from a refused
-    /// callback; VSS still checks that token.
+    /// A callback that is not a success yields no token, with or without a key
+    /// domain; without one, these reads sign as vss-client-ng's provider does.
     ///
     /// The opaque attempt must belong to this still-active in-memory owner. Its
     /// preparation may already be stale: this method only compares immutable

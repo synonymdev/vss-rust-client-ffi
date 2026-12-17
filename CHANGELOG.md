@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- LNURL-auth with a key domain refuses a callback that is not a success, even when its body carries a token. A 401 or 403 is an auth error; any other failure, such as a rate limit, is a network error.
+- LNURL-auth with a key domain refuses a callback that is not a success, even when its body carries a token.
 
 ## 0.5.27 - 2026-12-10
 

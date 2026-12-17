@@ -80,7 +80,7 @@ impl FreshMigrationReader {
     }
 
     async fn read(&self, store_id: &str) -> Result<MigrationState, VssError> {
-        let provider = crate::lnurl_auth::lnurl_auth_header_provider(
+        let provider = crate::lnurl_auth::fresh_lnurl_auth_header_provider(
             self.signer,
             self.auth_url.clone(),
             self.key_domain.clone(),
