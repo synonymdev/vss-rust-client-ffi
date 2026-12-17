@@ -31,22 +31,29 @@ pub struct MigrationPreparation<'a> {
     pub components: &'a [&'a BackupReadObservation],
 }
 
-#[derive(Debug, thiserror::Error)]
+/// Typed across the bindings, so apps can tell a revoked session from another owner
+/// without parsing messages.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum MigrationPreparationError {
+    /// The session was revoked or does not own an input.
     #[error(transparent)]
     Ownership(#[from] BackupReadError),
+    /// A newer migration status read invalidated this observation.
     #[error("A newer migration status read invalidated this observation")]
     StalePolicy,
+    /// The observed store is already migrated.
     #[error("The observed store is already migrated")]
     AlreadyMigrated,
-    #[error("Invalid migration preparation: {0}")]
-    InvalidInput(&'static str),
+    /// An input breaks a preparation rule, named in `reason`.
+    #[error("Invalid migration preparation: {reason}")]
+    InvalidInput { reason: String },
 }
 
 /// Frozen ciphertext and expectations belonging to one original in-memory owner.
 /// No serialization, Debug, credentials, automatic replay or activation method.
 /// Access through the owning session; a new status read invalidates access even if
 /// that read fails or returns the same policy. Revocation cannot retract copied data.
+#[derive(uniffi::Object)]
 pub struct PreparedMigration {
     owner: Arc<watch::Sender<bool>>,
     revisions: [Arc<()>; 2],
@@ -294,7 +301,9 @@ fn receipt_digest(receipt: &VssReadReceipt) -> Result<[u8; 32], MigrationPrepara
 }
 
 fn invalid(reason: &'static str) -> MigrationPreparationError {
-    MigrationPreparationError::InvalidInput(reason)
+    MigrationPreparationError::InvalidInput {
+        reason: reason.into(),
+    }
 }
 
 /// App objects must be read under the app status used, so a status read that shows

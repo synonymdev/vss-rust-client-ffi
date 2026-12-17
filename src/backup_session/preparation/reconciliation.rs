@@ -5,28 +5,44 @@ use crate::CommittedMigration;
 
 /// Observations from two sequential reads, never an atomic snapshot or permission
 /// to activate/replay a migration. Even `ObservedUncommitted` may already be stale.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum MigrationReconciliation {
     ObservedCommitted,
     ObservedUncommitted,
 }
 
-#[derive(Debug, thiserror::Error)]
+/// Typed across the bindings, so apps can act on each case without parsing messages.
+/// Each variant says whether calling again can help; none records a final outcome.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum MigrationReconciliationError {
+    /// The session was revoked or does not own `prepared`. Calling again on this
+    /// session cannot help.
     #[error(transparent)]
     Ownership(#[from] BackupReadError),
-    #[error("Migration status could not be read through the original {domain:?} provider")]
+    #[error(
+        "Migration status could not be read through the original {domain:?} provider: {source}"
+    )]
+    /// A status read failed, with its domain and cause. The cause cannot always tell
+    /// a passing failure from a lasting one (a login server outage can look like an
+    /// invalid response), so calling again later, with a back-off, is the way to
+    /// find out: each call is read-only and logs in afresh.
     Read {
         domain: BackupDomain,
         #[source]
         source: BackupReadError,
     },
+    /// The original provider now identifies someone else. Calling again helps only
+    /// once the original mapping is restored.
     #[error("The original {0:?} provider now identifies a different participant")]
     ParticipantChanged(BackupDomain),
+    /// The server's receipt differs from the retained attempt. Calling again cannot help.
     #[error("The {0:?} receipt does not match the retained migration attempt")]
     ReceiptMismatch(BackupDomain),
+    /// The two sequential reads disagreed, for example when a commit landed between
+    /// them. Call again: the outcome is still uncertain, not failed.
     #[error("The original participants report mixed migration outcomes")]
     MixedOutcome,
+    /// Another status read started meanwhile. Call again.
     #[error("A newer status read superseded reconciliation")]
     SupersededObservation,
 }

@@ -123,16 +123,21 @@ A pending read keeps a released session alive, so call `revoke()` before `close(
 when its observations must stop answering at once. No migration or writer is activated by creating or reading a session.
 Do not log observations or plaintext.
 
-- `connect` and `read` block their calling thread until they finish, `read` for
-  up to ten seconds, longer while other library calls run first. On Kotlin, call
-  them from `Dispatchers.IO`.
+- `connect`, `read` and the migration reads below (`readMigrationState`,
+  `reconcileMigration`) block their calling thread until they finish, a read for
+  up to ten seconds (`reconcileMigration` makes two, so up to twenty), longer
+  while other library calls run first. On Kotlin, call
+  them from `Dispatchers.IO`, never the main thread.
 - `revoke()` ends pending reads only when called from a thread those reads are
   not blocking.
+- Never pass a closed object (an observation or a prepared migration) to a session
+  call: like any UniFFI object argument, it is not checked for having been closed.
+  Lookups on an object itself (`details()`, `value()`, `state()`) are checked.
 - Like the library's other calls, cancelling the Swift task or Kotlin coroutine
-  does not stop a call, and a cancelled Kotlin `connect` or `read` can keep its
-  native result in memory. Call `revoke()` to end a session's pending reads.
+  does not stop a call, and a cancelled Kotlin `connect`, `read`,
+  `readMigrationState` or `reconcileMigration` can keep its native result in memory. Call `revoke()` to end a session's pending reads.
 
-### Original-wallet migration status (Rust source preparation)
+### Original-wallet migration status (exported)
 
 `BackupReadSession::read_migration_state` observes the candidate VSS status contract
 through the original app or LDK credential provider. Each result retains its session
@@ -148,14 +153,16 @@ covering credentials and body. The inherited credential provider keeps its own
 challenge/callback redirect and body policies. Dropping a read does not replay it;
 session revocation rejects pending and later results.
 
-This is unpublished-contract, in-crate source preparation: no new UniFFI export,
-released native API, server deployment or app activation. A single response cannot
+The session exports it as async `readMigrationState(domain)`, returning an opaque
+`MigrationObservation`, whose `state()` returns its principal, store
+and policy as a `MigrationStateInfo` record, digests in lowercase hex. No app
+activation comes with the export. A single response cannot
 prove all-tuples coherence, deployed principal mapping or old reader/writer
 exclusion. Before any mutation an enforcing server must atomically recheck fresh
 authorization against the observed original principal/store. Do not serialize
 observations, log identities/proofs or treat status as permission to migrate.
 
-### Immutable migration proposal (Rust source preparation)
+### Immutable migration proposal (exported)
 
 `BackupReadSession::prepare_migration` consumes references to the original session's
 app and LDK status observations, original logical `WALLET` observation and present
@@ -197,8 +204,12 @@ mapping between requests. A future enforcing server must atomically compare fres
 proofs against every original physical tuple and exact envelope condition before
 mutation. Lifecycle drains, RN and running-node capabilities, old reader/writer
 exclusion, durable uncertain-outcome reconciliation and app restoration remain
-unfinished requirements. No activation request, new UniFFI API, release or deployed
-server support is introduced here. Never log plaintext, proofs or private identities.
+unfinished requirements. The session exports `prepareMigration(input, initialHeadValue)`, whose
+`MigrationPreparationInput` record holds the observations as object references (the
+head's plaintext is its own argument, so printing the record exposes no backup) and
+returns an opaque `PreparedMigration`, and `preparedMigration(prepared)`, which returns
+the frozen content as a `PreparedMigrationInfo` record. No activation request comes
+with the export. Never log plaintext, proofs or private identities.
 
 Coalescing does not verify that both credential providers still map to the shared
 tuple. The preserved server candidate accepts one proof per unique target; that
@@ -206,7 +217,7 @@ alone cannot recheck a second provider which has since remapped elsewhere. Retai
 domain labels are necessary, but enforcing that condition remains unresolved before
 any future activation.
 
-### Retained migration outcome observations (Rust source only)
+### Retained migration outcome observations (exported)
 
 `BackupReadSession::reconcile_migration` compares an opaque retained proposal with
 fresh status reads through both original app and LDK clients, including when their
@@ -231,7 +242,12 @@ abandons pending reads; revocation discards their results. Another session, even
 the same seed, cannot adopt the handle. Starting reconciliation invalidates preparation
 access and does not restore it. The retained immutable content is used only for comparison.
 
-This is in-memory native source, without new UniFFI exports or durable restart adoption.
+The session exports it as async `reconcileMigration(prepared)`. Its errors stay typed in
+Swift and Kotlin, and each says whether calling again can help: `MixedOutcome` and
+`SupersededObservation` can clear on another call, and so can `Read` (with the domain
+and the `BackupReadError` cause). Its cause cannot always tell a passing failure from a
+lasting one, so call again later with a back-off: each call is read-only. Treat the outcome as still
+uncertain, never as failed. It has no durable restart adoption.
 Sequential provider reads do not repair the coalesced-provider atomic enforcement gap
 above. Server deployment, app lifecycle admission, legacy-reader exclusion and complete
 coherent capture/restore remain separate prerequisites; no migration is dispatched.
