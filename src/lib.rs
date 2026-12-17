@@ -1,4 +1,5 @@
 mod auth;
+mod backup_session;
 mod conditional;
 mod errors;
 #[cfg(test)]
@@ -7,17 +8,27 @@ mod implementation;
 mod ldk_client;
 mod lnurl_auth;
 mod merge;
+mod migration_status;
 mod receipt;
 mod rules;
 mod slots;
 mod tests;
 mod types;
 
+pub use backup_session::{
+    BackupDomain, BackupReadConfig, BackupReadError, BackupReadObservation, BackupReadSession,
+    BackupReadTarget, MigrationHeadInput, MigrationObservation, MigrationPreparation,
+    MigrationPreparationError, MigrationReconciliation, MigrationReconciliationError,
+    PreparedMigration, PreparedMigrationContent, PreparedMigrationHead, PreparedMigrationStore,
+};
 pub use errors::*;
 pub use implementation::{derive_vss_store_id, VssClient};
 pub use ldk_client::LdkVssClient;
 pub use merge::{
     is_new_version, VssMergeError, VssMergeHandler, VssMergeHandlerError, VssMerged, LEGACY_VERSION,
+};
+pub use migration_status::{
+    CommittedMigration, MigrationArchive, MigrationObject, MigrationPolicy, MigrationState,
 };
 pub use rules::vss_merge_json;
 pub use slots::VssSlot;

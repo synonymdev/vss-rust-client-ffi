@@ -50,9 +50,11 @@ type LdkRetryPolicy = FilteredRetryPolicy<
 #[derive(Clone)]
 pub struct LdkVssClient {
     inner: Arc<ExternalVssClient<LdkRetryPolicy>>,
-    store_id: String,
-    storable_builder: Arc<StorableBuilder<RandEntropySource>>,
-    data_encryption_key: [u8; 32],
+    pub(crate) receipt_reader: Arc<crate::receipt::ReceiptReader>,
+    pub(crate) fresh_migration_reader: crate::migration_status::FreshMigrationReader,
+    pub(crate) store_id: String,
+    pub(crate) storable_builder: Arc<StorableBuilder<RandEntropySource>>,
+    pub(crate) data_encryption_key: [u8; 32],
     key_obfuscator: Arc<KeyObfuscator>,
 }
 
@@ -68,11 +70,15 @@ impl LdkVssClient {
         let secp = Secp256k1::new();
 
         // LNURL-auth: from full 64-byte seed (same server identity as ldk-node)
-        let header_provider = lnurl_auth_header_provider(
-            ldk_lnurl_auth_xprv(&seed)?,
-            lnurl_auth_server_url,
-            key_domain,
-        )?;
+        let lnurl_auth_xprv = ldk_lnurl_auth_xprv(&seed)?;
+        let fresh_migration_reader = crate::migration_status::FreshMigrationReader::new(
+            base_url.clone(),
+            lnurl_auth_xprv,
+            lnurl_auth_server_url.clone(),
+            key_domain.clone(),
+        );
+        let header_provider =
+            lnurl_auth_header_provider(lnurl_auth_xprv, lnurl_auth_server_url, key_domain)?;
 
         // LDK keys: from full 64-byte seed (matching ldk-node exactly)
         let ldk_master_xprv =
@@ -108,10 +114,16 @@ impl LdkVssClient {
                 )
             }) as _);
 
+        let receipt_reader = Arc::new(crate::receipt::ReceiptReader::new(
+            &base_url,
+            Arc::clone(&header_provider),
+        )?);
         let client = ExternalVssClient::new_with_headers(base_url, retry_policy, header_provider);
 
         Ok(LdkVssClient {
             inner: Arc::new(client),
+            receipt_reader,
+            fresh_migration_reader,
             store_id,
             storable_builder: Arc::new(StorableBuilder::new(RandEntropySource)),
             data_encryption_key,

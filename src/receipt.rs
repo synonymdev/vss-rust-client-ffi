@@ -1,12 +1,14 @@
 //! Strict, read-only snapshots of the encrypted objects stored by VSS.
 
-use crate::{VssClient, VssError, VssReadReceipt};
+use crate::implementation::RandEntropySource;
+use crate::{LdkNamespace, LdkVssClient, VssClient, VssError, VssReadReceipt};
 use bitcoin::hashes::{sha256, Hash};
 use prost::{
     encoding::{decode_key, decode_varint, skip_field, DecodeContext, WireType},
     Message,
 };
 use std::{sync::Arc, time::Duration};
+use vss_client_ng::util::storable_builder::StorableBuilder;
 use vss_client_ng::{
     headers::{VssHeaderProvider, VssHeaderProviderError},
     types::{ErrorCode, ErrorResponse, GetObjectRequest, GetObjectResponse, Storable},
@@ -17,7 +19,7 @@ const MAX_RESPONSE_BYTES: u32 = 64 * 1024 * 1024;
 
 pub(crate) struct ReceiptReader {
     http: reqwest::Client,
-    url: String,
+    base_url: String,
     headers: Arc<dyn VssHeaderProvider>,
 }
 
@@ -34,7 +36,7 @@ impl ReceiptReader {
             .map_err(|_| network_error())?;
         Ok(Self {
             http,
-            url: format!("{}/getObject", base_url.trim_end_matches('/')),
+            base_url: base_url.trim_end_matches('/').to_owned(),
             headers,
         })
     }
@@ -44,22 +46,33 @@ impl ReceiptReader {
         request: GetObjectRequest,
         limit: u32,
     ) -> Result<Option<vss_client_ng::types::KeyValue>, VssError> {
+        let (status, bytes) = self
+            .post("getObject", request.encode_to_vec(), limit)
+            .await?;
+        decode_response(status, &bytes)
+    }
+
+    /// One bounded storage request under this client's original provider.
+    pub(crate) async fn post(
+        &self,
+        route: &str,
+        body: Vec<u8>,
+        limit: u32,
+    ) -> Result<(reqwest::StatusCode, Vec<u8>), VssError> {
         if limit == 0 || limit > MAX_RESPONSE_BYTES {
             return Err(invalid(
                 "Response limit must be between 1 and 67108864 bytes",
             ));
         }
-        tokio::time::timeout(TIMEOUT, self.request(request, limit as usize))
-            .await
-            .map_err(|_| network_error())?
+        within_deadline(self.request(route, body, limit as usize)).await
     }
 
     async fn request(
         &self,
-        request: GetObjectRequest,
+        route: &str,
+        body: Vec<u8>,
         limit: usize,
-    ) -> Result<Option<vss_client_ng::types::KeyValue>, VssError> {
-        let body = request.encode_to_vec();
+    ) -> Result<(reqwest::StatusCode, Vec<u8>), VssError> {
         let headers = self
             .headers
             .get_headers(&body)
@@ -67,7 +80,7 @@ impl ReceiptReader {
             .map_err(credential_error)?;
         let mut request = self
             .http
-            .post(&self.url)
+            .post(format!("{}/{route}", self.base_url))
             .header("Content-Type", "application/octet-stream");
         for (name, value) in headers {
             request = request.header(name, value);
@@ -79,7 +92,7 @@ impl ReceiptReader {
             .map_err(|_| network_error())?;
         let status = response.status();
         let bytes = bounded_body(response, limit).await?;
-        decode_response(status, &bytes)
+        Ok((status, bytes))
     }
 }
 
@@ -106,6 +119,63 @@ impl VssClient {
         else {
             return Ok(None);
         };
+        ReceiptDecoder {
+            store_id: &self.store_id,
+            builder: &self.storable_builder,
+            encryption_key: &self.app_data_encryption_key,
+        }
+        .decode(stored, key, storage_key)
+        .map(Some)
+    }
+}
+
+impl LdkVssClient {
+    /// Reads one V1-namespaced LDK object with the same strict limits as app receipts.
+    /// This Rust source API does not affect the running ldk-node or its admission.
+    pub async fn get_with_receipt(
+        &self,
+        key: String,
+        namespace: &LdkNamespace,
+        max_response_bytes: u32,
+    ) -> Result<Option<VssReadReceipt>, VssError> {
+        if key.is_empty() {
+            return Err(invalid("The key must not be empty"));
+        }
+        let storage_key = self.build_key(&key, namespace);
+        let request = GetObjectRequest {
+            store_id: self.store_id.clone(),
+            key: storage_key.clone(),
+        };
+        let Some(stored) = self
+            .receipt_reader
+            .read(request, max_response_bytes)
+            .await?
+        else {
+            return Ok(None);
+        };
+        ReceiptDecoder {
+            store_id: &self.store_id,
+            builder: &self.storable_builder,
+            encryption_key: &self.data_encryption_key,
+        }
+        .decode(stored, key, storage_key)
+        .map(Some)
+    }
+}
+
+struct ReceiptDecoder<'a> {
+    store_id: &'a str,
+    builder: &'a StorableBuilder<RandEntropySource>,
+    encryption_key: &'a [u8; 32],
+}
+
+impl ReceiptDecoder<'_> {
+    fn decode(
+        &self,
+        stored: vss_client_ng::types::KeyValue,
+        key: String,
+        storage_key: String,
+    ) -> Result<VssReadReceipt, VssError> {
         if stored.key != storage_key || stored.version <= 0 {
             return Err(invalid("The response key or server version is invalid"));
         }
@@ -121,26 +191,22 @@ impl VssClient {
             return Err(invalid("Unsupported encrypted backup format"));
         }
         let (value, embedded_version) = self
-            .storable_builder
-            .deconstruct(
-                storable,
-                &self.app_data_encryption_key,
-                storage_key.as_bytes(),
-            )
+            .builder
+            .deconstruct(storable, self.encryption_key, storage_key.as_bytes())
             .map_err(|_| invalid("Cannot authenticate the stored envelope"))?;
         if embedded_version != -1 && embedded_version != stored.version {
             return Err(invalid(
                 "The encrypted version does not match the server version",
             ));
         }
-        Ok(Some(VssReadReceipt {
+        Ok(VssReadReceipt {
             key,
             value,
-            store_id: self.store_id.clone(),
+            store_id: self.store_id.to_owned(),
             storage_key,
             envelope_sha256,
             version: stored.version,
-        }))
+        })
     }
 }
 
@@ -213,6 +279,21 @@ fn invalid(details: &str) -> VssError {
     VssError::InvalidData {
         error_details: details.into(),
     }
+}
+
+/// Bounds a request by `TIMEOUT`. A reply that completes on a poll after the
+/// deadline still arrived late, so it is refused too.
+async fn within_deadline<T>(
+    request: impl std::future::Future<Output = Result<T, VssError>>,
+) -> Result<T, VssError> {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let result = tokio::time::timeout_at(deadline, request)
+        .await
+        .map_err(|_| network_error())?;
+    if tokio::time::Instant::now() >= deadline {
+        return Err(network_error());
+    }
+    result
 }
 
 fn network_error() -> VssError {
