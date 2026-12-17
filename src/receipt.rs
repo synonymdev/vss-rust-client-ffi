@@ -64,9 +64,7 @@ impl ReceiptReader {
                 "Response limit must be between 1 and 67108864 bytes",
             ));
         }
-        tokio::time::timeout(TIMEOUT, self.request(route, body, limit as usize))
-            .await
-            .map_err(|_| network_error())?
+        within_deadline(self.request(route, body, limit as usize)).await
     }
 
     async fn request(
@@ -281,6 +279,21 @@ fn invalid(details: &str) -> VssError {
     VssError::InvalidData {
         error_details: details.into(),
     }
+}
+
+/// Bounds a request by `TIMEOUT`. A reply that completes on a poll after the
+/// deadline still arrived late, so it is refused too.
+async fn within_deadline<T>(
+    request: impl std::future::Future<Output = Result<T, VssError>>,
+) -> Result<T, VssError> {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let result = tokio::time::timeout_at(deadline, request)
+        .await
+        .map_err(|_| network_error())?;
+    if tokio::time::Instant::now() >= deadline {
+        return Err(network_error());
+    }
+    result
 }
 
 fn network_error() -> VssError {

@@ -645,7 +645,18 @@ async fn migration_unavailable_or_wrong_store_is_never_legacy() {
     use crate::migration_status::wire;
     let fixture = Fixture::new().await;
     let session = fixture.session([8; 64]).await;
-    for (status, body) in [
+    // Bodies that would decode to legacy, so only the status check refuses them.
+    let legacy = |principal: &str, store: &str| {
+        wire::State {
+            effective_principal: principal.into(),
+            store_id: store.into(),
+            ..Default::default()
+        }
+        .encode_to_vec()
+    };
+    let store_id = session.app.store_id.clone();
+    let owned = legacy("principal", &store_id);
+    let cases: [(u16, Vec<u8>, &str); 11] = [
         (
             404,
             ErrorResponse {
@@ -653,31 +664,46 @@ async fn migration_unavailable_or_wrong_store_is_never_legacy() {
                 message: "missing".into(),
             }
             .encode_to_vec(),
+            "unavailable",
         ),
-        (401, vec![]),
-        (403, vec![]),
-        (502, vec![]),
-        (302, vec![]),
-        (204, vec![]),
-        (200, vec![]),
+        (401, owned.clone(), "not authorized"),
+        (403, owned.clone(), "not authorized"),
+        (502, owned.clone(), "unavailable"),
+        (302, owned.clone(), "unavailable"),
+        (204, vec![], "unavailable"),
+        (200, vec![], "Invalid migration status"),
         (
             200,
-            wire::State {
-                effective_principal: "principal".into(),
-                store_id: "wrong".into(),
-                ..Default::default()
-            }
-            .encode_to_vec(),
+            legacy("principal", "wrong"),
+            "Invalid migration status",
         ),
-        (200, vec![0; 65537]),
-    ] {
-        *fixture.status_response.lock().await = Some((status, body));
-        assert!(session
-            .read_migration_state(BackupDomain::App)
-            .await
-            .is_err());
+        (
+            200,
+            legacy("principal\0", &store_id),
+            "Invalid migration status",
+        ),
+        (200, owned.clone(), ""),
+        (200, vec![0; 65537], "requested byte limit"),
+    ];
+    for (status, body, expected) in cases {
+        *fixture.status_response.lock().await = Some((status, body.clone()));
+        let result = session.read_migration_state(BackupDomain::App).await;
+        if body == owned && status == 200 {
+            assert!(result.is_ok(), "the owned legacy body decodes");
+            continue;
+        }
+        let error = match result {
+            Err(BackupReadError::Read(error)) => error,
+            Err(other) => panic!("status {status}: {other:?}"),
+            Ok(_) => panic!("status {status} read as policy"),
+        };
+        let details = error.to_string();
+        assert!(details.contains(expected), "status {status}: {details}");
+        if status == 401 || status == 403 {
+            assert!(matches!(error, VssError::AuthError { .. }));
+        }
     }
-    assert_eq!(fixture.status_requests.lock().await.len(), 9);
+    assert_eq!(fixture.status_requests.lock().await.len(), 11);
     assert_eq!(fixture.redirect_requests.load(Ordering::SeqCst), 0);
 }
 
