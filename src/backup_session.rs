@@ -71,6 +71,8 @@ pub struct BackupReadObservation {
     owner: Arc<watch::Sender<bool>>,
     target: BackupReadTarget,
     receipt: Option<VssReadReceipt>,
+    /// The app status revision current when this read started.
+    app_status_revision: Arc<()>,
 }
 
 impl BackupReadObservation {
@@ -89,6 +91,8 @@ pub struct BackupReadSession {
     ldk: LdkVssClient,
     revoked: Arc<watch::Sender<bool>>,
     migration_revisions: [watch::Sender<Arc<()>>; 2],
+    /// The revision of the last app status read that completed with a state.
+    app_status_settled: watch::Sender<Arc<()>>,
 }
 
 impl BackupReadSession {
@@ -114,6 +118,7 @@ impl BackupReadSession {
             ldk,
             revoked: Arc::new(watch::channel(false).0),
             migration_revisions: std::array::from_fn(|_| watch::channel(Arc::new(())).0),
+            app_status_settled: watch::channel(Arc::new(())).0,
         })
     }
 
@@ -131,6 +136,9 @@ impl BackupReadSession {
     ) -> Result<BackupReadObservation, BackupReadError> {
         let mut cancellation = self.revoked.subscribe();
         self.ensure_active()?;
+        // Only a completed status counts: a read started during a pending status
+        // read is never paired with it.
+        let app_status_revision = Arc::clone(&self.app_status_settled.borrow());
         let read = async {
             match &target {
                 BackupReadTarget::App { key } => {
@@ -156,6 +164,7 @@ impl BackupReadSession {
             owner: Arc::clone(&self.revoked),
             target,
             receipt,
+            app_status_revision,
         })
     }
 
@@ -205,11 +214,15 @@ impl BackupReadSession {
             result = read => result,
         };
         self.ensure_active()?;
+        let state = state?;
+        if domain == BackupDomain::App {
+            self.app_status_settled.send_replace(Arc::clone(&revision));
+        }
         Ok(MigrationObservation {
             owner: Arc::clone(&self.revoked),
             revision,
             domain,
-            state: state?,
+            state,
         })
     }
 

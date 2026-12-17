@@ -179,15 +179,29 @@ impl KeyDomainLnurlAuthProvider {
             &self.key_domain,
             &self.url,
         )?;
-        let lnurl_auth_response: LnurlAuthResponse = self
+        let response = self
             .client
             .get(&signed_lnurl)
             .send()
             .await
-            .map_err(request_error)?
-            .json()
-            .await
             .map_err(request_error)?;
+        let status = response.status();
+        let lnurl_auth_response: Result<LnurlAuthResponse, _> = response.json().await;
+        // A refused callback never yields a token, even when its body carries one.
+        if !status.is_success() {
+            let error = match lnurl_auth_response.ok().and_then(|r| r.reason) {
+                Some(reason) => format!("LNURL Auth failed, reason is: {}", reason.escape_debug()),
+                // A server failure with no reason is a failed request, not a refusal.
+                None if status.is_server_error() => {
+                    return Err(VssHeaderProviderError::RequestError {
+                        error: format!("LNURL Auth callback failed with status {status}"),
+                    });
+                }
+                None => format!("LNURL Auth callback was refused with status {status}"),
+            };
+            return Err(VssHeaderProviderError::AuthorizationError { error });
+        }
+        let lnurl_auth_response = lnurl_auth_response.map_err(request_error)?;
 
         let untrusted_token = match lnurl_auth_response {
             LnurlAuthResponse {

@@ -158,9 +158,14 @@ Every domain must have a positive legacy status. Equal store IDs do not combine
 identities: only an exact match of both reported principal and store coalesces app
 and LDK into one physical tuple, retaining both domain labels. Duplicate/conflicting
 component keys, destructive head/archive collisions, noncanonical UUIDs and inputs
-outside the candidate server's activation limits are rejected. The digest uses the
-server's UTF-8 tuple/key ordering and exact field encoding, including the encrypted
-head and all archive/component conditions. It contains no renewable proof.
+outside the candidate server's activation limits are rejected. The 10 MiB cap on the
+encrypted head is proposed; vss-server has no such limit yet. The digest uses a
+proposed encoding, documented in `canonical.rs`: UTF-8 tuple/key ordering and
+length-prefixed fields, covering the encrypted head and all archive/component
+conditions. vss-server stores the digest as opaque bytes and does not compute it yet.
+It contains no renewable proof. App objects, the WALLET archive included, must be
+read after the app status read used, so a status read that shows a new principal
+needs fresh object reads.
 
 Access the frozen result through `prepared_migration`. Another session cannot adopt
 it, even with the same seed. Revocation or starting either domain's next status read
@@ -212,10 +217,6 @@ This is in-memory native source, without new UniFFI exports or durable restart a
 Sequential provider reads do not repair the coalesced-provider atomic enforcement gap
 above. Server deployment, app lifecycle admission, legacy-reader exclusion and complete
 coherent capture/restore remain separate prerequisites; no migration is dispatched.
-
-The candidate server may initialize an empty legacy policy row during a status read.
-This client invokes only status and authentication routes; it does not assert that
-server implementation performs zero database writes.
 
 ### Swift (iOS)
 

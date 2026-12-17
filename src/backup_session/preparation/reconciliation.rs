@@ -52,10 +52,14 @@ impl BackupReadSession {
         }
         self.ensure_active()?;
         let app = self.reconciliation_observation(BackupDomain::App).await?;
+        // A call whose App read a newer read superseded must not start an LDK read
+        // that would supersede the newer call's own.
+        self.ensure_reconciliation_current(&[&app])?;
         let ldk = self.reconciliation_observation(BackupDomain::Ldk).await?;
+        // Supersession and revocation win over any receipt comparison.
+        self.ensure_reconciliation_current(&[&app, &ldk])?;
         let app_committed = matches_receipt(&prepared.content, &app)?;
         let ldk_committed = matches_receipt(&prepared.content, &ldk)?;
-        self.ensure_reconciliation_current(&[app, ldk])?;
         match (app_committed, ldk_committed) {
             (true, true) => Ok(MigrationReconciliation::ObservedCommitted),
             (false, false) => Ok(MigrationReconciliation::ObservedUncommitted),
@@ -85,7 +89,7 @@ impl BackupReadSession {
 
     fn ensure_reconciliation_current(
         &self,
-        observations: &[MigrationObservation; 2],
+        observations: &[&MigrationObservation],
     ) -> Result<(), MigrationReconciliationError> {
         self.ensure_active()?;
         for observation in observations {
