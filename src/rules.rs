@@ -23,25 +23,30 @@ enum Rule {
     Union,
     /// As `Union`, matching object entries by one field; this phone's entry wins.
     UnionBy(&'static str),
+    /// As `UnionBy("id")`, with a settled transfer taking precedence over a pending one.
+    Transfers,
+    /// Keep the stored list if this phone holds only allowance checks.
+    PreferNonempty,
     /// An object of entries keyed by id, each merged by the rule.
     PerKey(&'static Rule),
     /// An object whose named fields merge by their rules; the rest as `Local`.
     Fields(&'static [(&'static str, Rule)]),
-    /// As `Fields`, for a Paykit payment state: an active attempt taken from the other
-    /// copy brings its proof, since a restore needs exactly one proof for that attempt.
+    /// As `Fields`, excluding the stored active attempt and its matching proof.
     PaykitState(&'static [(&'static str, Rule)]),
 }
 
 use Rule::*;
 
 const ALLOWANCE: Rule = Fields(&[
+    ("groups", PreferNonempty),
+    ("journal", PreferNonempty),
     ("ledgerRevisionFloor", Max),
     ("automaticSpends", UnionBy("attemptId")),
     ("endedAllowanceIds", Union),
 ]);
 
 const WALLET: Rule = Fields(&[
-    ("transfers", UnionBy("id")),
+    ("transfers", Transfers),
     (
         "privatePaykitHighestReservedReceiveIndexByAddressType",
         PerKey(&Max),
@@ -98,11 +103,7 @@ const CACHE: Rule = Fields(&[
     ("dismissedSuggestions", Union),
 ]);
 
-const METADATA: Rule = Fields(&[
-    ("cache", CACHE),
-    // Names held here win, as both apps' restores already do.
-    ("hwWalletNames", PerKey(&Local)),
-]);
+const METADATA: Rule = Fields(&[("cache", CACHE), (WALLET_NAMES, PerKey(&Local))]);
 
 fn category_rule(category: &str) -> Option<&'static Rule> {
     match category {
@@ -124,8 +125,12 @@ pub fn vss_merge_json(
     let rule = category_rule(&category).ok_or_else(|| VssMergeHandlerError::Failed {
         reason: format!("No merge rules for '{category}'"),
     })?;
-    let local = parse(&local).map_err(|reason| VssMergeHandlerError::Failed { reason })?;
-    let stored = parse(&stored).map_err(|reason| VssMergeHandlerError::Undecodable { reason })?;
+    let mut local = parse(&local).map_err(|reason| VssMergeHandlerError::Failed { reason })?;
+    let mut stored =
+        parse(&stored).map_err(|reason| VssMergeHandlerError::Undecodable { reason })?;
+    if category == "METADATA" {
+        reconcile_renames(&mut local, &mut stored);
+    }
     let merged = merge(rule, Some(local), Some(stored)).unwrap_or(Value::Null);
     serde_json::to_vec(&merged).map_err(|error| VssMergeHandlerError::Failed {
         reason: error.to_string(),
@@ -174,21 +179,19 @@ fn merge_values(rule: &Rule, local: Option<Value>, stored: Option<Value>) -> Opt
             (Some(mine), Some(theirs)) => Value::Bool(mine || theirs),
             _ => local,
         },
-        Union => union(local, stored, |a, b| a == b),
-        UnionBy(field) => union(local, stored, |a, b| match (a.get(field), b.get(field)) {
-            (Some(a), Some(b)) => !a.is_null() && a == b,
-            _ => false,
-        }),
+        Union | UnionBy(_) | Transfers => union(rule, local, stored),
+        PreferNonempty => match (&local, &stored) {
+            (Value::Array(mine), Value::Array(theirs)) if mine.is_empty() && !theirs.is_empty() => {
+                stored
+            }
+            _ => local,
+        },
         PerKey(entry) => objects(local, stored, |_| *entry),
         Fields(fields) => objects(local, stored, |key| field_rule(fields, key)),
         PaykitState(fields) => {
-            let attempt_from_stored = local.get(ACTIVE_ATTEMPT).is_none_or(Value::is_null);
-            let proofs = stored.get(PROOFS).cloned();
-            let mut merged = objects(local, stored, |key| field_rule(fields, key));
-            if attempt_from_stored {
-                with_attempt_proof(&mut merged, proofs);
-            }
-            merged
+            let mut stored = stored;
+            discard_stored_attempt(&mut stored);
+            objects(local, stored, |key| field_rule(fields, key))
         }
     })
 }
@@ -200,47 +203,33 @@ fn field_rule<'a>(fields: &'a [(&'static str, Rule)], key: &str) -> &'a Rule {
         .map_or(&Local, |(_, rule)| rule)
 }
 
-const ACTIVE_ATTEMPT: &str = "activeOnchainAttempt";
-const PROOFS: &str = "pendingProofs";
-
-/// Puts the other copy's proof for the merged active attempt, matched by request and
-/// payer, in place of any this phone holds for that request: a restore takes exactly one.
-fn with_attempt_proof(state: &mut Value, stored_proofs: Option<Value>) {
-    let attempt = state
-        .get(ACTIVE_ATTEMPT)
-        .filter(|attempt| !attempt.is_null());
-    let key = attempt
-        .and_then(|attempt| Some((attempt.get("requestId")?, attempt.get("payerIdentity")?)));
-    let Some((request, payer)) = key.filter(|(request, _)| !request.is_null()) else {
+// A restored attempt can block sends long after the writing phone cleared it.
+// If this phone omits its proof list, leave unrelated receipts available for restore.
+fn discard_stored_attempt(state: &mut Value) {
+    let Some(attempt) = state
+        .as_object_mut()
+        .and_then(|fields| fields.remove("activeOnchainAttempt"))
+    else {
         return;
     };
-    let (request, payer) = (request.clone(), payer.clone());
-    let for_attempt = |proof: &Value| {
-        proof
-            .get("requestId")
-            .is_some_and(|it| same_decoded(it, &request))
-            && proof
-                .get("identity")
-                .is_some_and(|it| same_decoded(it, &payer))
-    };
-    let Some(Value::Array(stored_proofs)) = stored_proofs else {
-        return;
-    };
-    let theirs: Vec<Value> = stored_proofs
-        .into_iter()
-        .filter(|proof| for_attempt(proof))
-        .collect();
-    let Value::Object(fields) = state else { return };
-    if theirs.is_empty() {
-        return;
+    if let Some(Value::Array(proofs)) = state.get_mut("pendingProofs") {
+        proofs.retain(|proof| !matches_attempt(proof, &attempt));
     }
-    let mut proofs = match fields.remove(PROOFS) {
-        Some(Value::Array(proofs)) => proofs,
-        _ => Vec::new(),
+}
+
+fn matches_attempt(proof: &Value, attempt: &Value) -> bool {
+    let (Some(request), Some(payer)) = (attempt.get("requestId"), attempt.get("payerIdentity"))
+    else {
+        return false;
     };
-    proofs.retain(|proof| !for_attempt(proof));
-    proofs.extend(theirs);
-    fields.insert(PROOFS.into(), Value::Array(proofs));
+    !request.is_null()
+        && !payer.is_null()
+        && proof
+            .get("requestId")
+            .is_some_and(|it| same_decoded(it, request))
+        && proof
+            .get("identity")
+            .is_some_and(|it| same_decoded(it, payer))
 }
 
 /// Equal as the apps decode them, where a null field and a missing one are the same.
@@ -264,6 +253,43 @@ fn same_decoded(a: &Value, b: &Value) -> bool {
     }
 }
 
+const WALLET_NAMES: &str = "hwWalletNames";
+const NAME_TIMES: &str = "hwWalletNameUpdatedAt";
+
+// Backup creation time changes on unrelated uploads. Only a rename can date a name.
+fn reconcile_renames(local: &mut Value, stored: &mut Value) {
+    let mut latest = take_name_times(local);
+    for (id, time) in take_name_times(stored) {
+        if time.as_u64() > latest.get(&id).and_then(Value::as_u64) {
+            // Let PerKey pick up the stored name along with its timestamp.
+            if let Some(names) = local.get_mut(WALLET_NAMES).and_then(Value::as_object_mut) {
+                names.remove(&id);
+            }
+            latest.insert(id, time);
+        }
+    }
+    if !latest.is_empty() {
+        local[NAME_TIMES] = Value::Object(latest);
+    }
+}
+
+fn take_name_times(metadata: &mut Value) -> Map<String, Value> {
+    let times = metadata
+        .as_object_mut()
+        .and_then(|fields| fields.remove(NAME_TIMES));
+    let Some(Value::Object(mut times)) = times else {
+        return Map::new();
+    };
+    times.retain(|id, time| {
+        time.is_u64()
+            && metadata
+                .get(WALLET_NAMES)
+                .and_then(|names| names.get(id))
+                .is_some_and(Value::is_string)
+    });
+    times
+}
+
 /// A number exactly, for any value a u64 or i64 holds, then as a float.
 fn number(value: &Value) -> Option<(i128, f64)> {
     let exact = value
@@ -274,16 +300,36 @@ fn number(value: &Value) -> Option<(i128, f64)> {
     Some((exact.unwrap_or(float as i128), float))
 }
 
-fn union(local: Value, stored: Value, same: impl Fn(&Value, &Value) -> bool) -> Value {
+fn union(rule: &Rule, local: Value, stored: Value) -> Value {
     let (Value::Array(mut merged), Value::Array(theirs)) = (local.clone(), stored) else {
         return local;
     };
     for entry in theirs {
-        if !merged.iter().any(|mine| same(mine, &entry)) {
-            merged.push(entry);
+        match merged
+            .iter_mut()
+            .find(|mine| same_entry(rule, mine, &entry))
+        {
+            None => merged.push(entry),
+            Some(mine) if matches!(rule, Transfers) && settled(&entry) && !settled(mine) => {
+                *mine = entry
+            }
+            _ => {}
         }
     }
     Value::Array(merged)
+}
+
+fn settled(transfer: &Value) -> bool {
+    transfer.get("isSettled").and_then(Value::as_bool) == Some(true)
+}
+
+fn same_entry(rule: &Rule, a: &Value, b: &Value) -> bool {
+    let field = match rule {
+        Transfers => "id",
+        UnionBy(field) => *field,
+        _ => return a == b,
+    };
+    matches!((a.get(field), b.get(field)), (Some(a), Some(b)) if !a.is_null() && a == b)
 }
 
 fn objects<'a>(local: Value, stored: Value, rule_for: impl Fn(&str) -> &'a Rule) -> Value {
@@ -336,9 +382,50 @@ mod tests {
             merged("WALLET", local, stored),
             json!({
                 "version": 1,
-                "transfers": [{"id": "a", "isSettled": false}, {"id": "B"}],
+                "transfers": [{"id": "a", "isSettled": true}, {"id": "B"}],
                 "privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 9, "taproot": 1},
             })
+        );
+    }
+
+    #[test]
+    fn settled_transfer_wins_in_place_in_both_directions() {
+        let pending = json!({"id": "a", "isSettled": false});
+        let settled = json!({"id": "a", "isSettled": true, "settledAt": 42});
+        let wallet = |row| json!({"transfers": [{"id": "first"}, row, {"id": "last"}]});
+        let complete = wallet(settled);
+        assert_eq!(
+            merged("WALLET", wallet(pending.clone()), complete.clone()),
+            complete
+        );
+        assert_eq!(
+            merged("WALLET", complete.clone(), wallet(pending)),
+            complete
+        );
+    }
+
+    #[test]
+    fn equally_settled_transfers_keep_the_local_row() {
+        let local = json!({"transfers": [{"id": "a", "isSettled": true, "settledAt": 42}]});
+        let stored = json!({"transfers": [{"id": "a", "isSettled": true, "settledAt": 43}]});
+        assert_eq!(merged("WALLET", local.clone(), stored), local);
+    }
+
+    #[test]
+    fn checks_only_allowances_do_not_erase_the_other_phones_lists() {
+        let wallet = |groups: Value, journal: Value| {
+            json!({"paykitPaymentState": {
+                "allowances": {"identity": {"groups": groups, "journal": journal}}
+            }})
+        };
+        let local = wallet(json!([]), json!(["local"]));
+        let stored = wallet(json!(["theirs"]), json!(["old"]));
+        let expected = wallet(json!(["theirs"]), json!(["local"]));
+        let result = merged("WALLET", local, stored);
+        assert_eq!(result, expected);
+        assert_eq!(
+            merged("WALLET", wallet(json!([]), json!([])), result),
+            expected
         );
     }
 
@@ -376,36 +463,53 @@ mod tests {
     }
 
     #[test]
-    fn an_active_attempt_taken_from_the_other_copy_brings_its_proof() {
-        let stored = paykit_state(
-            attempt("r1"),
-            json!([proof("r1", "bc1q"), proof("r0", "old")]),
-        );
-        assert_eq!(
-            merged("WALLET", paykit_state(Value::Null, json!([])), stored),
-            paykit_state(attempt("r1"), json!([proof("r1", "bc1q")]))
-        );
+    fn cleared_attempt_keeps_local_proofs_even_for_the_same_request() {
+        let local = paykit_state(Value::Null, json!([proof("r1", "mine")]));
+        let stored = paykit_state(attempt("r1"), json!([proof("r1", "theirs")]));
+        assert_eq!(merged("WALLET", local.clone(), stored), local);
     }
 
     #[test]
-    fn a_proof_held_here_for_the_taken_attempts_request_gives_way_to_its_own() {
-        let local = json!({"paykitPaymentState": {"pendingProofs": [proof("r1", "stale"), proof("r2", "mine")]}});
-        let stored = paykit_state(attempt("r1"), json!([proof("r1", "bc1q")]));
-        assert_eq!(
-            merged("WALLET", local, stored)["paykitPaymentState"]["pendingProofs"],
-            json!([proof("r2", "mine"), proof("r1", "bc1q")])
-        );
+    fn omitted_attempt_stays_absent_even_when_the_whole_state_is_missing() {
+        let stored = paykit_state(attempt("r1"), json!([proof("r1", "theirs")]));
+        let expected = json!({"paykitPaymentState": {"subscriptions": {}, "pendingProofs": []}});
+        for local in [
+            json!({}),
+            json!({"paykitPaymentState": null}),
+            expected.clone(),
+        ] {
+            assert_eq!(merged("WALLET", local, stored.clone()), expected);
+        }
     }
 
     #[test]
-    fn a_proof_held_here_that_differs_only_by_a_null_field_gives_way_too() {
-        let mine = json!({"identity": "pubkyz", "requestId": {"paymentRequestId": "r1", "billingPeriodStartsAt": null}, "onchainAddress": "stale"});
-        let local = json!({"paykitPaymentState": {"pendingProofs": [mine]}});
-        let stored = paykit_state(attempt("r1"), json!([proof("r1", "bc1q")]));
-        assert_eq!(
-            merged("WALLET", local, stored)["paykitPaymentState"]["pendingProofs"],
-            json!([proof("r1", "bc1q")])
-        );
+    fn omitted_proofs_retain_only_proofs_unrelated_to_the_stored_attempt() {
+        let mut related = proof("r1", "stale");
+        related["requestId"]["billingPeriodStartsAt"] = Value::Null;
+        let mut other_payer = proof("r1", "same request");
+        other_payer["identity"] = json!("another payer");
+        let lightning = json!({"identity":"pubkyz", "requestId":{"paymentRequestId":"r2"}, "paymentIdentifier":"hash"});
+        let stored = paykit_state(attempt("r1"), json!([related, other_payer, lightning]));
+        for local in [
+            json!({}),
+            json!({"paykitPaymentState": {"subscriptions": {}}}),
+        ] {
+            let result = merged("WALLET", local, stored.clone());
+            assert_eq!(
+                result["paykitPaymentState"]["pendingProofs"],
+                json!([other_payer, lightning])
+            );
+            assert!(result["paykitPaymentState"]
+                .get("activeOnchainAttempt")
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn explicit_empty_proofs_do_not_restore_old_receipts() {
+        let local = paykit_state(Value::Null, json!([]));
+        let stored = paykit_state(attempt("r1"), json!([proof("r2", "old")]));
+        assert_eq!(merged("WALLET", local.clone(), stored), local);
     }
 
     #[test]
@@ -452,6 +556,40 @@ mod tests {
                 "hwWalletNames": {"w1": "Mine", "w2": "Other"},
             })
         );
+    }
+
+    #[test]
+    fn each_wallet_keeps_its_latest_rename_across_repeated_uploads() {
+        let first = json!({"hwWalletNames": {"a": "new a", "b": "old b"},
+                           "hwWalletNameUpdatedAt": {"a": 30, "b": 10}});
+        let second = json!({"hwWalletNames": {"a": "old a", "b": "new b"},
+                            "hwWalletNameUpdatedAt": {"a": 20, "b": 40}});
+        let latest = json!({"hwWalletNames": {"a": "new a", "b": "new b"},
+                            "hwWalletNameUpdatedAt": {"a": 30, "b": 40}});
+        let merged_names = merged("METADATA", first.clone(), second.clone());
+        assert_eq!(merged_names, latest);
+        assert_eq!(merged("METADATA", second, first.clone()), latest);
+        assert_eq!(merged("METADATA", first, merged_names), latest);
+    }
+
+    #[test]
+    fn dated_renames_win_over_legacy_names_regardless_of_backup_time() {
+        let legacy = json!({"createdAt": 90, "hwWalletNames": {"a": "old", "b": "legacy"}});
+        let dated = json!({"createdAt": 80, "hwWalletNames": {"a": "new"}, "hwWalletNameUpdatedAt": {"a": 70}});
+        for (local, stored) in [(legacy.clone(), dated.clone()), (dated, legacy)] {
+            let result = merged("METADATA", local, stored);
+            assert_eq!(result["hwWalletNames"], json!({"a": "new", "b": "legacy"}));
+            assert_eq!(result["hwWalletNameUpdatedAt"], json!({"a": 70}));
+        }
+    }
+
+    #[test]
+    fn equal_invalid_and_orphaned_timestamps_cannot_override_a_name() {
+        let local = json!({"hwWalletNames": {"a": "mine", "b": "mine", "c": "mine"},
+                           "hwWalletNameUpdatedAt": {"a": 10, "b": 20, "c": 30}});
+        let stored = json!({"hwWalletNames": {"a": "theirs", "b": "theirs"},
+                            "hwWalletNameUpdatedAt": {"a": 10, "b": "later", "c": 40}});
+        assert_eq!(merged("METADATA", local.clone(), stored), local);
     }
 
     #[test]

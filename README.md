@@ -27,6 +27,33 @@ cargo build --release
 
 ## Usage Examples
 
+### Merging Bitkit backups
+
+`vss_merge_json(category, local, stored)` returns the JSON to apply locally
+and upload. For `WALLET`, the writing phone keeps its active on-chain attempt
+and proof list. If that list is absent, stored proofs unrelated to the stored
+attempt survive. A settled transfer replaces a pending row with the same
+`id`, including its settlement details. Empty allowance `groups` and `journal`
+lists preserve the corresponding stored lists independently.
+
+For `METADATA`, keep `hwWalletNames` as a map of wallet IDs to strings. An
+optional sibling map `hwWalletNameUpdatedAt` records each name's edit time
+in Unix milliseconds. For example, a rename produces this pair of fields.
+
+```json
+{"hwWalletNames":{"w1":"Cold wallet"},"hwWalletNameUpdatedAt":{"w1":1797500000000}}
+```
+
+The later timestamp wins per wallet. A dated name takes precedence over an
+undated one. Equal times or two undated names keep the local name. Ignore
+invalid timestamps and timestamps without a matching name. Backup `createdAt`
+changes on unrelated writes and cannot establish when a rename happened.
+
+Both apps must persist the timestamp with the name, set it only on edits,
+and apply merged names, timestamps and settled transfers even for known IDs.
+Until both apps do this, an older client may omit timestamps and renames
+cannot be reliably ordered across devices.
+
 ### Conditional backup transactions
 
 `vss_put_conditional` (Swift `vssPutConditional`, Kotlin `vssPutConditional`)
