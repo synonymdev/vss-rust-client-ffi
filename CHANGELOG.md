@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `vss_merge_json` keeps the settled transfer when another phone still has a pending row with the same ID.
+- Allowance merges preserve stored groups, journal entries, auto-paid request IDs and totals when the corresponding local collection is empty. Both phones' presented proposal IDs and notified request IDs are combined.
+- The optional `hwWalletRenames` map pairs each hardware wallet name with its edit time. The latest valid edit updates `hwWalletNames` for older clients.
+
 ## 0.5.28 - 2026-12-17
 
 - Export `BackupReadSession` through UniFFI: one wallet's app and LDK reads with receipts, bound to the session that made them. A login that got no answer is tried once more; a throttled or failed one is not.
