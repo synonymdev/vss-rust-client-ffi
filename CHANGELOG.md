@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Android: the native library is built for size (opt-level `z`, LTO, one codegen unit), so its arm64 library shrinks from 4.7 MB to 2.8 MB and its armeabi-v7a library from 3.0 MB to 2.0 MB.
+
 ## 0.5.27 - 2026-12-10
 
 - A delayed slot write no longer replaces a newer copy another process on the same phone wrote, unless the two stamped it in the same millisecond or the clock was just set back by more than 1 s.
