@@ -37,6 +37,8 @@ impl BackupReadSession {
     /// includes authentication in the ten-second deadline. No storage retry,
     /// redirect, upload, deletion, activation or current-head read occurs here.
     /// The inherited LNURL authentication GETs retain their redirect/body behavior.
+    /// A callback that is not a success yields no token, with or without a key
+    /// domain; without one, these reads sign as vss-client-ng's provider does.
     ///
     /// The opaque attempt must belong to this still-active in-memory owner. Its
     /// preparation may already be stale: this method only compares immutable
@@ -52,10 +54,28 @@ impl BackupReadSession {
         }
         self.ensure_active()?;
         let app = self.reconciliation_observation(BackupDomain::App).await?;
-        let ldk = self.reconciliation_observation(BackupDomain::Ldk).await?;
+        self.ensure_active()?;
+        // A call whose App read a newer read superseded must not start an LDK read
+        // that would supersede the newer call's own. The check and the LDK
+        // revision's replacement are one step, so no newer read slips between.
+        let ldk = self
+            .migration_observation_if(
+                BackupDomain::Ldk,
+                || {
+                    Arc::ptr_eq(
+                        &self.migration_revisions[BackupDomain::App.index()].borrow(),
+                        &app.revision,
+                    )
+                },
+                self.ldk.read_fresh_migration_state(),
+            )
+            .await
+            .map_err(|source| read_error(BackupDomain::Ldk, source))?
+            .ok_or(MigrationReconciliationError::SupersededObservation)?;
+        // Supersession and revocation win over any receipt comparison.
+        self.ensure_reconciliation_current(&[&app, &ldk])?;
         let app_committed = matches_receipt(&prepared.content, &app)?;
         let ldk_committed = matches_receipt(&prepared.content, &ldk)?;
-        self.ensure_reconciliation_current(&[app, ldk])?;
         match (app_committed, ldk_committed) {
             (true, true) => Ok(MigrationReconciliation::ObservedCommitted),
             (false, false) => Ok(MigrationReconciliation::ObservedUncommitted),
@@ -74,18 +94,12 @@ impl BackupReadSession {
             }
         })
         .await
-        .map_err(|source| {
-            if matches!(source, BackupReadError::Revoked) {
-                MigrationReconciliationError::Ownership(source)
-            } else {
-                MigrationReconciliationError::Read { domain, source }
-            }
-        })
+        .map_err(|source| read_error(domain, source))
     }
 
     fn ensure_reconciliation_current(
         &self,
-        observations: &[MigrationObservation; 2],
+        observations: &[&MigrationObservation],
     ) -> Result<(), MigrationReconciliationError> {
         self.ensure_active()?;
         for observation in observations {
@@ -97,6 +111,14 @@ impl BackupReadSession {
             }
         }
         Ok(())
+    }
+}
+
+fn read_error(domain: BackupDomain, source: BackupReadError) -> MigrationReconciliationError {
+    if matches!(source, BackupReadError::Revoked) {
+        MigrationReconciliationError::Ownership(source)
+    } else {
+        MigrationReconciliationError::Read { domain, source }
     }
 }
 

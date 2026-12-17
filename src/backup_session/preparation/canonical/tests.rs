@@ -20,8 +20,8 @@ fn vector_store(principal: &str) -> PreparedMigrationStore {
 }
 
 #[test]
-fn matches_frozen_rust_java_server_vectors() {
-    // Independent values from the preserved server migration_tests.rs / Java vectors.
+fn matches_independent_proposed_layout_vectors() {
+    // Values computed independently for the proposed layout in `digest`.
     for (principals, expected) in [
         (
             ["app", "ldk"],
@@ -75,7 +75,7 @@ fn production_sort_matches_present_archive_component_unicode_vector() {
     validate_objects(&mut stores).unwrap();
     assert_eq!(stores[0].effective_principal, "\u{e000}");
     assert_eq!(stores[index].objects[0].key, "component-\u{e000}");
-    // Independently encoded from the preserved server contract: 305 preimage bytes.
+    // Independently encoded for the proposed layout: 305 preimage bytes.
     let expected = "e2edca39e0c7f6b96cdf4f06fb8bedc6a1a219229505d8628b482ee5afa72250"
         .parse::<sha256::Hash>()
         .unwrap();

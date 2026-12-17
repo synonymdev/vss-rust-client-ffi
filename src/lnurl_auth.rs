@@ -35,6 +35,24 @@ const AUTHORIZATION: &str = "Authorization";
 
 /// Builds the LNURL-auth header provider: vss-client-ng's own when `key_domain` is `None`,
 /// otherwise one that signs for `key_domain` and calls back on the auth URL's host.
+/// The provider for fresh migration reads: always in-crate, so a callback that is
+/// not a success never yields a token, with or without a key domain. Without one it
+/// signs exactly as vss-client-ng's provider does.
+pub(crate) fn fresh_lnurl_auth_header_provider(
+    parent_key: Xpriv,
+    url: String,
+    key_domain: Option<String>,
+) -> Result<Arc<dyn VssHeaderProvider>, VssError> {
+    let provider = match key_domain {
+        None => KeyDomainLnurlAuthProvider::new_for_challenge_domain(parent_key, url),
+        Some(key_domain) => KeyDomainLnurlAuthProvider::new(parent_key, url, key_domain),
+    }
+    .map_err(|e| VssError::ConnectionError {
+        error_details: format!("Failed to create LNURL-auth provider: {}", e),
+    })?;
+    Ok(Arc::new(AuthHeaderProvider(Arc::new(provider))))
+}
+
 pub(crate) fn lnurl_auth_header_provider(
     parent_key: Xpriv,
     url: String,
@@ -99,7 +117,9 @@ struct KeyDomainLnurlAuthProvider {
     engine: Secp256k1<SignOnly>,
     parent_key: Xpriv,
     url: Url,
-    key_domain: String,
+    /// `None` signs for the challenge's own domain and calls it back as given, as
+    /// vss-client-ng's provider does.
+    key_domain: Option<String>,
     client: reqwest::Client,
     cached_jwt_token: RwLock<Option<JwtToken>>,
 }
@@ -113,6 +133,18 @@ impl KeyDomainLnurlAuthProvider {
         key_domain: String,
     ) -> Result<Self, VssHeaderProviderError> {
         Self::new_with_host_check(parent_key, url, key_domain, true)
+    }
+
+    /// Signs as vss-client-ng's provider does, for the domain each challenge names,
+    /// but refuses a callback that is not a success.
+    fn new_for_challenge_domain(
+        parent_key: Xpriv,
+        url: String,
+    ) -> Result<Self, VssHeaderProviderError> {
+        let url = Url::parse(&url).map_err(|e| VssHeaderProviderError::InvalidData {
+            error: format!("invalid LNURL-auth server URL: {}", e),
+        })?;
+        Self::build(parent_key, url, None)
     }
 
     fn new_with_host_check(
@@ -146,6 +178,14 @@ impl KeyDomainLnurlAuthProvider {
                 ),
             });
         }
+        Self::build(parent_key, url, Some(key_domain))
+    }
+
+    fn build(
+        parent_key: Xpriv,
+        url: Url,
+        key_domain: Option<String>,
+    ) -> Result<Self, VssHeaderProviderError> {
         let client = reqwest::Client::builder().build().map_err(|e| {
             VssHeaderProviderError::RequestError {
                 error: e.to_string(),
@@ -176,18 +216,39 @@ impl KeyDomainLnurlAuthProvider {
             &self.engine,
             &self.parent_key,
             &lnurl_str,
-            &self.key_domain,
+            self.key_domain.as_deref(),
             &self.url,
         )?;
-        let lnurl_auth_response: LnurlAuthResponse = self
+        let response = self
             .client
             .get(&signed_lnurl)
             .send()
             .await
-            .map_err(request_error)?
-            .json()
-            .await
             .map_err(request_error)?;
+        let status = response.status();
+        let lnurl_auth_response: Result<LnurlAuthResponse, _> = response.json().await;
+        // A refused callback never yields a token, even when its body carries one.
+        if !status.is_success() {
+            let error = match lnurl_auth_response.ok().and_then(|r| r.reason) {
+                Some(reason) => format!("LNURL Auth failed, reason is: {}", reason.escape_debug()),
+                None if matches!(
+                    status,
+                    reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+                ) =>
+                {
+                    format!("LNURL Auth callback was refused with status {status}")
+                }
+                // Any other failure with no reason, such as a rate limit or a server
+                // error, is a failed request, not a refusal.
+                None => {
+                    return Err(VssHeaderProviderError::RequestError {
+                        error: format!("LNURL Auth callback failed with status {status}"),
+                    });
+                }
+            };
+            return Err(VssHeaderProviderError::AuthorizationError { error });
+        }
+        let lnurl_auth_response = lnurl_auth_response.map_err(request_error)?;
 
         let untrusted_token = match lnurl_auth_response {
             LnurlAuthResponse {
@@ -273,7 +334,7 @@ fn sign_lnurl(
     engine: &Secp256k1<SignOnly>,
     parent_key: &Xpriv,
     lnurl_str: &str,
-    key_domain: &str,
+    key_domain: Option<&str>,
     auth_url: &Url,
 ) -> Result<String, VssHeaderProviderError> {
     let invalid_lnurl = || VssHeaderProviderError::InvalidData {
@@ -288,8 +349,12 @@ fn sign_lnurl(
         .to_string();
     let k1: [u8; 32] = FromHex::from_hex(&k1_str).map_err(|_| invalid_lnurl())?;
 
+    let domain = match key_domain {
+        Some(key_domain) => key_domain.to_owned(),
+        None => lnurl.domain().ok_or_else(invalid_lnurl)?.to_owned(),
+    };
     let hashing_private_key = hashing_key(engine, parent_key)?;
-    let linking_key_path = linking_key_path(&hashing_private_key, key_domain);
+    let linking_key_path = linking_key_path(&hashing_private_key, &domain);
     let linking_private_key = parent_key
         .derive_priv(engine, &linking_key_path)
         .map_err(internal_error)?
@@ -298,15 +363,19 @@ fn sign_lnurl(
     let message = Message::from_digest(k1);
     let sig = engine.sign_ecdsa(&message, &linking_private_key.inner);
 
-    lnurl
-        .set_scheme(auth_url.scheme())
-        .map_err(|_| invalid_lnurl())?;
-    lnurl
-        .set_host(auth_url.host_str())
-        .map_err(|_| invalid_lnurl())?;
-    lnurl
-        .set_port(auth_url.port())
-        .map_err(|_| invalid_lnurl())?;
+    // With a key domain, the callback goes to the auth host; without one, to the
+    // challenge as given.
+    if key_domain.is_some() {
+        lnurl
+            .set_scheme(auth_url.scheme())
+            .map_err(|_| invalid_lnurl())?;
+        lnurl
+            .set_host(auth_url.host_str())
+            .map_err(|_| invalid_lnurl())?;
+        lnurl
+            .set_port(auth_url.port())
+            .map_err(|_| invalid_lnurl())?;
+    }
     lnurl
         .query_pairs_mut()
         .append_pair(SIG_QUERY_PARAM, &sig.serialize_der().to_string())
@@ -395,6 +464,10 @@ mod tests {
     }
 
     fn sign(lnurl: &str, key_domain: &str, auth_url: &str) -> String {
+        sign_for(lnurl, Some(key_domain), auth_url)
+    }
+
+    fn sign_for(lnurl: &str, key_domain: Option<&str>, auth_url: &str) -> String {
         sign_lnurl(
             &Secp256k1::signing_only(),
             &upstream_test_parent_key(),
@@ -420,6 +493,21 @@ mod tests {
         );
     }
 
+    // Without a key domain the signed URL is vss-client-ng 0.4.1's own: the same key
+    // and signature, called back on the challenge's host.
+    #[test]
+    fn signs_like_upstream_without_a_key_domain() {
+        let signed = sign_for(
+            &format!("https://bitkit.to/lnurl_auth/auth?tag=login&k1={K1}&action=login"),
+            None,
+            "https://api.bitkit.to/lnurl_auth/auth",
+        );
+        assert_eq!(
+            signed,
+            format!("https://bitkit.to/lnurl_auth/auth?tag=login&k1={K1}&action=login&sig=3045022100b8924431a127bbad6ebe3ce7f9f1894907c1087395306ef1f6a2b7cdcb63fc9f022067c20224274f743c70b8465619369d06742ccc7a88f3d2def14d79dd4c1ed346&key=03a758e690253eb7dace3ee0f351da6fb54f15873cc767dfc85d616e2d9f498986"),
+        );
+    }
+
     // The key domain decides the key, whatever host the returned LNURL names.
     #[test]
     fn signs_for_key_domain_when_lnurl_host_differs() {
@@ -441,7 +529,10 @@ mod tests {
                 key_domain.to_string(),
             )
         };
-        assert_eq!(new("BITKIT.TO").unwrap().key_domain, "bitkit.to");
+        assert_eq!(
+            new("BITKIT.TO").unwrap().key_domain.as_deref(),
+            Some("bitkit.to")
+        );
         assert!(new("").is_err());
         assert!(new("127.0.0.1").is_err());
         assert!(new("https://bitkit.to").is_err());

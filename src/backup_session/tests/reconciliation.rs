@@ -466,6 +466,95 @@ async fn overlapping_status_read_supersedes_the_reconciliation_pair() {
 }
 
 #[tokio::test]
+async fn superseded_reconciliation_never_reports_a_participant_change() {
+    let (fixture, session, prepared) = prepared_fixture(false).await;
+    let mut states = receipts(&session, &prepared);
+    states[0].effective_principal = "remapped".into();
+    queue(&fixture, &states).await;
+    fixture.status_hold_at.store(4, Ordering::SeqCst);
+    let mut reconciliation = Box::pin(session.reconcile_migration(&prepared));
+    tokio::select! {
+        biased;
+        _ = fixture.received.notified() => {},
+        _ = &mut reconciliation => panic!("second read did not hold"),
+    }
+    let mut newer = Box::pin(session.read_migration_state(BackupDomain::App));
+    std::future::poll_fn(|cx| {
+        assert!(std::future::Future::poll(newer.as_mut(), cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    drop(newer);
+    fixture.release.notify_one();
+    assert!(matches!(
+        reconciliation.await,
+        Err(MigrationReconciliationError::SupersededObservation)
+    ));
+}
+
+#[tokio::test]
+async fn superseded_reconciliation_starts_no_ldk_read() {
+    let (fixture, session, prepared) = prepared_fixture(false).await;
+    queue(&fixture, &receipts(&session, &prepared)).await;
+    fixture.status_hold_at.store(3, Ordering::SeqCst);
+    let mut reconciliation = Box::pin(session.reconcile_migration(&prepared));
+    tokio::select! {
+        biased;
+        _ = fixture.received.notified() => {},
+        _ = &mut reconciliation => panic!("app read did not hold"),
+    }
+    let mut newer = Box::pin(session.read_migration_state(BackupDomain::Ldk));
+    std::future::poll_fn(|cx| {
+        assert!(std::future::Future::poll(newer.as_mut(), cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    let mut newest = Box::pin(session.read_migration_state(BackupDomain::App));
+    std::future::poll_fn(|cx| {
+        assert!(std::future::Future::poll(newest.as_mut(), cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    drop((newer, newest));
+    let ldk_revision = Arc::clone(&session.migration_revisions[BackupDomain::Ldk.index()].borrow());
+    fixture.release.notify_one();
+    assert!(matches!(
+        reconciliation.await,
+        Err(MigrationReconciliationError::SupersededObservation)
+    ));
+    // The superseded call left the newer LDK read's revision in place.
+    assert!(Arc::ptr_eq(
+        &session.migration_revisions[BackupDomain::Ldk.index()].borrow(),
+        &ldk_revision
+    ));
+    assert_eq!(fixture.status_requests.lock().await.len(), 3);
+}
+
+#[tokio::test]
+async fn refused_callback_token_never_reconciles() {
+    // With and without a key domain, a refusal is an authorization error and any
+    // other failure is a failed request; neither reaches VSS.
+    for key_domain in [Some("localhost"), None] {
+        let (fixture, session, prepared) = prepared_fixture_in(false, true, key_domain).await;
+        let states = receipts(&session, &prepared);
+        for (status, auth) in [(401, true), (403, true), (429, false), (503, false)] {
+            queue(&fixture, &states).await;
+            fixture.callback_status.store(status, Ordering::SeqCst);
+            let source = match session.reconcile_migration(&prepared).await {
+                Err(MigrationReconciliationError::Read {
+                    domain: BackupDomain::App,
+                    source: BackupReadError::Read(source),
+                }) => source,
+                other => panic!("{key_domain:?} status {status}: {other:?}"),
+            };
+            assert_eq!(matches!(source, VssError::AuthError { .. }), auth);
+            assert_eq!(matches!(source, VssError::NetworkError { .. }), !auth);
+        }
+        assert_eq!(fixture.status_requests.lock().await.len(), 2);
+    }
+}
+
+#[tokio::test]
 async fn explicit_archive_absence_is_a_bound_condition() {
     let (fixture, session, prepared) = prepared_fixture_with_archive(false, false).await;
     let mut states = receipts(&session, &prepared);

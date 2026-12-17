@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Export `BackupReadSession` through UniFFI: one wallet's app and LDK reads with receipts, bound to the session that made them.
+- LNURL-auth with a key domain refuses a callback that is not a success, even when its body carries a token.
 
 ## 0.5.27 - 2026-12-10
 

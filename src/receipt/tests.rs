@@ -499,3 +499,16 @@ async fn a_failed_credential_request_is_tried_once_more() {
     assert_eq!(credentials.0.load(Ordering::SeqCst), 2);
     assert_eq!(server.count.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_completed_after_the_deadline_is_late() {
+    let late = async {
+        tokio::time::advance(TIMEOUT + Duration::from_millis(1)).await;
+        Ok(())
+    };
+    assert!(matches!(
+        within_deadline(late).await,
+        Err(VssError::NetworkError { .. })
+    ));
+    assert!(within_deadline(async { Ok(()) }).await.is_ok());
+}
