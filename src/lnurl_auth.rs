@@ -33,8 +33,6 @@ const SIG_QUERY_PARAM: &str = "sig";
 const KEY_QUERY_PARAM: &str = "key";
 const AUTHORIZATION: &str = "Authorization";
 
-/// Builds the LNURL-auth header provider: vss-client-ng's own when `key_domain` is `None`,
-/// otherwise one that signs for `key_domain` and calls back on the auth URL's host.
 /// The provider for fresh migration reads: always in-crate, so a callback that is
 /// not a success never yields a token, with or without a key domain. Without one it
 /// signs exactly as vss-client-ng's provider does.
@@ -53,6 +51,8 @@ pub(crate) fn fresh_lnurl_auth_header_provider(
     Ok(Arc::new(AuthHeaderProvider(Arc::new(provider))))
 }
 
+/// Builds the LNURL-auth header provider: vss-client-ng's own when `key_domain` is `None`,
+/// otherwise one that signs for `key_domain` and calls back on the auth URL's host.
 pub(crate) fn lnurl_auth_header_provider(
     parent_key: Xpriv,
     url: String,
@@ -328,8 +328,10 @@ fn linking_key_path(hashing_key: &PrivateKey, domain_name: &str) -> DerivationPa
     DerivationPath::from_iter(children)
 }
 
-/// Signs `lnurl_str` with the linking key for `key_domain` and points the callback at
-/// `auth_url`'s scheme, host and port, keeping its path and query.
+/// Signs `lnurl_str` with the linking key for `key_domain`, or for the challenge's own
+/// domain when it is `None`. With a key domain the callback goes to `auth_url`'s
+/// scheme, host and port, keeping its path and query; without one, to the challenge
+/// as given.
 fn sign_lnurl(
     engine: &Secp256k1<SignOnly>,
     parent_key: &Xpriv,
