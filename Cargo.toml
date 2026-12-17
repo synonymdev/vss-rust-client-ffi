@@ -42,3 +42,7 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "unwind"
+
+# The backup cipher runs about 12x slower at opt-level "z"; at 3 it keeps its speed at no size cost.
+[profile.release-smaller.package.chacha20-poly1305]
+opt-level = 3
