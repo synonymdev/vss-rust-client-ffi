@@ -3171,18 +3171,32 @@ extension MigrationPolicyInfo: Equatable, Hashable {}
 
 
 
+/**
+ * Typed across the bindings, so apps can tell a revoked session from another owner
+ * without parsing messages.
+ */
 public enum MigrationPreparationError: Swift.Error {
 
 
 
-    case Ownership(message: String)
-
-    case StalePolicy(message: String)
-
-    case AlreadyMigrated(message: String)
-
-    case InvalidInput(message: String)
-
+    /**
+     * The session was revoked or does not own an input.
+     */
+    case Ownership(BackupReadError
+    )
+    /**
+     * A newer migration status read invalidated this observation.
+     */
+    case StalePolicy
+    /**
+     * The observed store is already migrated.
+     */
+    case AlreadyMigrated
+    /**
+     * An input breaks a preparation rule, named in `reason`.
+     */
+    case InvalidInput(reason: String
+    )
 }
 
 
@@ -3200,23 +3214,15 @@ public struct FfiConverterTypeMigrationPreparationError: FfiConverterRustBuffer 
 
 
         case 1: return .Ownership(
-            message: try FfiConverterString.read(from: &buf)
-        )
-
-        case 2: return .StalePolicy(
-            message: try FfiConverterString.read(from: &buf)
-        )
-
-        case 3: return .AlreadyMigrated(
-            message: try FfiConverterString.read(from: &buf)
-        )
-
+            try FfiConverterTypeBackupReadError.read(from: &buf)
+            )
+        case 2: return .StalePolicy
+        case 3: return .AlreadyMigrated
         case 4: return .InvalidInput(
-            message: try FfiConverterString.read(from: &buf)
-        )
+            reason: try FfiConverterString.read(from: &buf)
+            )
 
-
-        default: throw UniffiInternalError.unexpectedEnumCase
+         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
 
@@ -3226,15 +3232,23 @@ public struct FfiConverterTypeMigrationPreparationError: FfiConverterRustBuffer 
 
 
 
-        case .Ownership(_ /* message is ignored*/):
-            writeInt(&buf, Int32(1))
-        case .StalePolicy(_ /* message is ignored*/):
-            writeInt(&buf, Int32(2))
-        case .AlreadyMigrated(_ /* message is ignored*/):
-            writeInt(&buf, Int32(3))
-        case .InvalidInput(_ /* message is ignored*/):
-            writeInt(&buf, Int32(4))
 
+        case let .Ownership(v1):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeBackupReadError.write(v1, into: &buf)
+
+
+        case .StalePolicy:
+            writeInt(&buf, Int32(2))
+
+
+        case .AlreadyMigrated:
+            writeInt(&buf, Int32(3))
+
+
+        case let .InvalidInput(reason):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(reason, into: &buf)
 
         }
     }

@@ -45,7 +45,7 @@ impl Evidence {
 fn assert_invalid(result: Result<PreparedMigration, MigrationPreparationError>) {
     assert!(matches!(
         result,
-        Err(MigrationPreparationError::InvalidInput(_))
+        Err(MigrationPreparationError::InvalidInput { .. })
     ));
 }
 

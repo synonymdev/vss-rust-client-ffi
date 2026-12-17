@@ -88,7 +88,7 @@ async fn exported_migration_flow_prepares_and_reconciles_through_the_session() {
     };
     assert!(matches!(
         session.ffi_prepare_migration(input("not-a-uuid"), b"complete snapshot".to_vec()),
-        Err(MigrationPreparationError::InvalidInput(_))
+        Err(MigrationPreparationError::InvalidInput { .. })
     ));
     let prepared = session
         .ffi_prepare_migration(

@@ -125,7 +125,8 @@ Do not log observations or plaintext.
 
 - `connect`, `read` and the migration reads below (`readMigrationState`,
   `reconcileMigration`) block their calling thread until they finish, a read for
-  up to ten seconds, longer while other library calls run first. On Kotlin, call
+  up to ten seconds (`reconcileMigration` makes two, so up to twenty), longer
+  while other library calls run first. On Kotlin, call
   them from `Dispatchers.IO`, never the main thread.
 - `revoke()` ends pending reads only when called from a thread those reads are
   not blocking.
@@ -133,8 +134,8 @@ Do not log observations or plaintext.
   call: like any UniFFI object argument, it is not checked for having been closed.
   Lookups on an object itself (`details()`, `value()`, `state()`) are checked.
 - Like the library's other calls, cancelling the Swift task or Kotlin coroutine
-  does not stop a call, and a cancelled Kotlin `connect` or `read` can keep its
-  native result in memory. Call `revoke()` to end a session's pending reads.
+  does not stop a call, and a cancelled Kotlin `connect`, `read`,
+  `readMigrationState` or `reconcileMigration` can keep its native result in memory. Call `revoke()` to end a session's pending reads.
 
 ### Original-wallet migration status (exported)
 
