@@ -79,9 +79,10 @@ impl ReceiptReader {
     ) -> Result<(reqwest::StatusCode, Vec<u8>), VssError> {
         // The login provider keeps its own pooled client, so a token renewal can hit
         // a connection the auth server closed while idle. One more try covers that;
-        // the storage request below is still sent once.
+        // the storage request below is still sent once. A login the server answered,
+        // such as a throttled one, is not tried again.
         let headers = match self.headers.get_headers(&body).await {
-            Err(VssHeaderProviderError::RequestError { .. }) => {
+            Err(VssHeaderProviderError::RequestError { error }) if never_sent(&error) => {
                 self.headers.get_headers(&body).await
             }
             result => result,
@@ -103,6 +104,13 @@ impl ReceiptReader {
         let bytes = bounded_body(response, limit).await?;
         Ok((status, bytes))
     }
+}
+
+/// Whether a login provider's request error is a request that got no answer. Both
+/// providers report that with reqwest's wording; an answered login fails otherwise,
+/// such as a throttled callback whose body is not JSON.
+fn never_sent(error: &str) -> bool {
+    error.starts_with("error sending request")
 }
 
 impl VssClient {

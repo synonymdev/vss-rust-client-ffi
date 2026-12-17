@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A backup read session no longer logs in again at once when the login server throttles or answers a login with a failure; only a login request that got no answer is tried once more.
 - Export `BackupReadSession` through UniFFI: one wallet's app and LDK reads with receipts, bound to the session that made them.
 - Export the original-wallet migration reads on that session: `readMigrationState` (with each observation's `state()`), `prepareMigration`, `preparedMigration` and `reconcileMigration`.
 - LNURL-auth with a key domain refuses a callback that is not a success, even when its body carries a token.
