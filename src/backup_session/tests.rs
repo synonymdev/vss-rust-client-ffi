@@ -41,6 +41,7 @@ struct Fixture {
     status_arrived: Arc<Notify>,
     expire_tokens: Arc<AtomicBool>,
     refuse_auth: Arc<AtomicBool>,
+    lnurl_other_host: Arc<AtomicBool>,
     redirect_requests: Arc<AtomicUsize>,
     hold: Arc<Mutex<Option<String>>>,
     received: Arc<Notify>,
@@ -82,6 +83,8 @@ impl Fixture {
         let redirect_requests = Arc::new(AtomicUsize::new(0));
         let expired = expire_tokens.clone();
         let refused = refuse_auth.clone();
+        let lnurl_other_host = Arc::new(AtomicBool::new(false));
+        let other_host = lnurl_other_host.clone();
         let redirected = redirect_requests.clone();
         let status_reply = status_response.clone();
         let status_reads = status_requests.clone();
@@ -165,7 +168,18 @@ impl Fixture {
                     } else {
                         (
                             200,
-                            format!("{base}/callback?k1={}", "01".repeat(32)).into_bytes(),
+                            // Optionally another host than the auth URL's: only a key
+                            // domain signer then completes the challenge.
+                            format!(
+                                "{}/callback?k1={}",
+                                if other_host.load(Ordering::SeqCst) {
+                                    base.replace("localhost", "127.0.0.1")
+                                } else {
+                                    base.clone()
+                                },
+                                "01".repeat(32)
+                            )
+                            .into_bytes(),
                         )
                     }
                 } else if path.starts_with("/callback?") {
@@ -302,6 +316,7 @@ impl Fixture {
             status_arrived,
             expire_tokens,
             refuse_auth,
+            lnurl_other_host,
             redirect_requests,
             hold,
             received,
