@@ -50,9 +50,10 @@ type LdkRetryPolicy = FilteredRetryPolicy<
 #[derive(Clone)]
 pub struct LdkVssClient {
     inner: Arc<ExternalVssClient<LdkRetryPolicy>>,
-    store_id: String,
-    storable_builder: Arc<StorableBuilder<RandEntropySource>>,
-    data_encryption_key: [u8; 32],
+    pub(crate) receipt_reader: Arc<crate::receipt::ReceiptReader>,
+    pub(crate) store_id: String,
+    pub(crate) storable_builder: Arc<StorableBuilder<RandEntropySource>>,
+    pub(crate) data_encryption_key: [u8; 32],
     key_obfuscator: Arc<KeyObfuscator>,
 }
 
@@ -108,10 +109,15 @@ impl LdkVssClient {
                 )
             }) as _);
 
+        let receipt_reader = Arc::new(crate::receipt::ReceiptReader::new(
+            &base_url,
+            Arc::clone(&header_provider),
+        )?);
         let client = ExternalVssClient::new_with_headers(base_url, retry_policy, header_provider);
 
         Ok(LdkVssClient {
             inner: Arc::new(client),
+            receipt_reader,
             store_id,
             storable_builder: Arc::new(StorableBuilder::new(RandEntropySource)),
             data_encryption_key,
