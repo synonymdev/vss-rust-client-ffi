@@ -483,6 +483,24 @@ mod tests {
     }
 
     #[test]
+    fn populated_allowances_combine_seen_ids_but_keep_local_auto_payments() {
+        let wallet = |state| json!({"paykitPaymentState":{"allowances":{"peer":state}}});
+        let local = json!({
+            "presentedProposalIds": ["p1", "p2"], "notifiedRequestIds": ["n1", "n2"],
+            "autoPaidSatsByAllowance": {"a": 12}, "autoPaidRequestIds": [{"paymentRequestId": "r1"}]
+        });
+        let stored = json!({
+            "presentedProposalIds": ["p2", "p3"], "notifiedRequestIds": ["n2", "n3"],
+            "autoPaidSatsByAllowance": {"a": 19, "b": 7}, "autoPaidRequestIds": [{"paymentRequestId": "r2"}]
+        });
+        let result = merged("WALLET", wallet(local.clone()), wallet(stored));
+        let mut expected = local;
+        expected["presentedProposalIds"] = json!(["p1", "p2", "p3"]);
+        expected["notifiedRequestIds"] = json!(["n1", "n2", "n3"]);
+        assert_eq!(result, wallet(expected));
+    }
+
+    #[test]
     fn allowance_checks_merge_as_the_apps_restore_them() {
         let allowance = |floor: u64, spend: &str, ended: &str| {
             json!({"paykitPaymentState": {"allowances": {"pubkyx": {

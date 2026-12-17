@@ -41,6 +41,12 @@ Nonempty local collections win. Combine `presentedProposalIds` and
 `notifiedRequestIds` from both copies. A local empty `unannouncedOfferIds`
 list still clears dismissed offers.
 
+Save the merged allowance history for each identity before recording the
+digest. On the next upload, `build` can run without `merge`, even after a
+restart. Rebuilding from checks alone would then overwrite the stored
+groups and journal with empty lists. Test two consecutive writes with
+the saved digest and verify the second still includes the history.
+
 The existing payment recovery rule remains in place. If the local active
 on-chain attempt is missing or null, the merge can recover a stored attempt
 with its matching proof. Absence alone cannot establish that a payment ended.
