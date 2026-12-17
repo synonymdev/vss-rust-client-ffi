@@ -11,8 +11,19 @@ async fn prepared_fixture_with_archive(
     coalesced: bool,
     present: bool,
 ) -> (Fixture, BackupReadSession, PreparedMigration) {
+    prepared_fixture_in(coalesced, present, None).await
+}
+
+async fn prepared_fixture_in(
+    coalesced: bool,
+    present: bool,
+    key_domain: Option<&str>,
+) -> (Fixture, BackupReadSession, PreparedMigration) {
     let fixture = Fixture::new().await;
-    let session = fixture.session([42; 64]).await;
+    fixture
+        .lnurl_other_host
+        .store(key_domain.is_some(), Ordering::SeqCst);
+    let session = fixture.session_in([42; 64], key_domain).await.unwrap();
     if present {
         fixture.app_object(&session).await;
     }
@@ -158,6 +169,21 @@ async fn exact_receipts_observed_through_both_original_domains() {
         );
         assert!(!fixture.task.is_finished());
     }
+}
+
+/// The auth server's LNURL names another host, so only a key domain signer can complete it:
+/// both original clients and the fresh migration reads must all sign for the key domain.
+#[tokio::test]
+async fn fresh_reads_keep_the_key_domain_signer() {
+    let (fixture, session, prepared) = prepared_fixture_in(false, true, Some("localhost")).await;
+    queue(&fixture, &receipts(&session, &prepared)).await;
+    assert_eq!(
+        session.reconcile_migration(&prepared).await.unwrap(),
+        MigrationReconciliation::ObservedCommitted
+    );
+    let keys = fixture.auth_keys.lock().await;
+    assert_eq!(keys.len(), 4);
+    assert_eq!(keys[..2], keys[2..]);
 }
 
 #[tokio::test]

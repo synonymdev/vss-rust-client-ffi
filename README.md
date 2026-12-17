@@ -84,6 +84,168 @@ The apps read through the exported `BackupReadSession` below.
 The checked-in Swift interface is ahead of the binary `Package.swift` pins until
 the next release publishes binaries with these exports.
 
+### Retained backup read session (exported)
+
+`BackupReadSession` constructs the app and dedicated LDK clients from one full
+wallet seed and one endpoint/store/auth configuration. It preserves the truncated
+app derivation and full-seed LDK derivation. It never combines separately replaced
+global clients. `read(BackupReadTarget, byte_limit)` produces an opaque observation;
+`receipt(&observation)` checks its original session and revocation state. Even a
+second session with identical wallet arguments cannot adopt that observation.
+Typed absence retains the original logical target and owner as well.
+
+`revoke()` permanently closes local read admission and wakes pending reads. A
+cancelled/dropped read schedules no retry. Revocation cannot retract an already
+admitted network request, previously borrowed data or copied plaintext. A receipt
+check is valid only at that instant; it grants no later mutation authority. The
+storage response is capped, while the inherited credential provider's separate
+responses are not. The ten-second deadline covers both credential acquisition and
+storage. No lock is held across a network await.
+
+LDK receipts use the dedicated client's existing V1 namespace/AAD and full-seed
+encryption. A V1 missing-key result says nothing about older V0 objects. This client
+does not control a separately running ldk-node. Equal store IDs do not establish
+physical principal identity, and sequential reads do not prove a coherent archive.
+App lifecycle drains, authoritative principal mapping, old-reader/writer exclusion
+and conditional migration remain separate prerequisites.
+
+The session is exported through UniFFI as the `BackupReadSession` object: the async
+`connect` constructor (`BackupReadSession.connect(...)` in Swift and Kotlin) taking
+the base URL, store ID, LNURL-auth URL and the 64-byte BIP39 seed,
+`revoke()` and async `read(target, maxResponseBytes)`. Observations stay opaque
+`BackupReadObservation` objects, so the revocation check keeps running in Rust.
+On an observation, `details()` returns what was read (`BackupReadDetails`, with no
+plaintext, though its store ID and keys identify the wallet, so do not log it either) and `value()` returns the plaintext;
+both return nothing for an explicit missing key and fail once its session is
+revoked or released, so keep the session until you are done with its observations.
+A pending read keeps a released session alive, so call `revoke()` before `close()`
+when its observations must stop answering at once. No migration or writer is activated by creating or reading a session.
+Do not log observations or plaintext.
+
+- `connect`, `read` and the migration reads below (`readMigrationState`,
+  `reconcileMigration`) block their calling thread until they finish, a read for
+  up to ten seconds, longer while other library calls run first. On Kotlin, call
+  them from `Dispatchers.IO`, never the main thread.
+- `revoke()` ends pending reads only when called from a thread those reads are
+  not blocking.
+- Never pass a closed object (an observation or a prepared migration) to a session
+  call: like any UniFFI object argument, it is not checked for having been closed.
+  Lookups on an object itself (`details()`, `value()`, `state()`) are checked.
+- Like the library's other calls, cancelling the Swift task or Kotlin coroutine
+  does not stop a call, and a cancelled Kotlin `connect` or `read` can keep its
+  native result in memory. Call `revoke()` to end a session's pending reads.
+
+### Original-wallet migration status (exported)
+
+`BackupReadSession::read_migration_state` observes the candidate VSS status contract
+through the original app or LDK credential provider. Each result retains its session
+and domain, including the server-reported physical principal/store. Different
+principals may share the same textual store ID. A renewed proof can return a changed
+mapping; old observations remain unchanged and never authorize a later mutation.
+
+An explicit legacy tuple is distinct from committed `bitkit-migration-v1` metadata.
+Unsupported routes, authorization failures, incomplete or conflicting fields,
+unknown protocols/epochs and over-limit responses remain errors. The storage POST
+has no automatic retry or redirect, a 64 KiB body limit, and a ten-second deadline
+covering credentials and body. The inherited credential provider keeps its own
+challenge/callback redirect and body policies. Dropping a read does not replay it;
+session revocation rejects pending and later results.
+
+The session exports it as async `readMigrationState(domain)`, returning an opaque
+`MigrationObservation`, whose `state()` returns its principal, store
+and policy as a `MigrationStateInfo` record, digests in lowercase hex. No app
+activation comes with the export. A single response cannot
+prove all-tuples coherence, deployed principal mapping or old reader/writer
+exclusion. Before any mutation an enforcing server must atomically recheck fresh
+authorization against the observed original principal/store. Do not serialize
+observations, log identities/proofs or treat status as permission to migrate.
+
+### Immutable migration proposal (exported)
+
+`BackupReadSession::prepare_migration` consumes references to the original session's
+app and LDK status observations, original logical `WALLET` observation and present
+app component observations. Components must already be safe to make immutable;
+ordinary mutable app keys, including same-key USDT retries that re-encrypt, cannot
+be substituted for immutable snapshots. This semantic remains the app's duty.
+LDK operational objects are rejected as components, while LDK policy still
+participates in the proposal. It preserves the legacy archive's encrypted key/AAD and
+exact raw envelope digest; explicit absence is a separate condition. It encrypts
+the supplied initial head once with the original app key, without uploading or
+replacing any object. The app remains responsible for the head schema and complete,
+coherent capture. An opaque wallet value alone cannot prove that completeness.
+
+Every domain must have a positive legacy status. Equal store IDs do not combine
+identities: only an exact match of both reported principal and store coalesces app
+and LDK into one physical tuple, retaining both domain labels. Duplicate/conflicting
+component keys, destructive head/archive collisions, noncanonical UUIDs and inputs
+outside the candidate server's activation limits are rejected. The digest uses the
+server's UTF-8 tuple/key ordering and exact field encoding, including the encrypted
+head and all archive/component conditions. It contains no renewable proof.
+
+Access the frozen result through `prepared_migration`. Another session cannot adopt
+it, even with the same seed. Revocation or starting either domain's next status read
+invalidates access and preparation from earlier status observations. Failed,
+pending and abandoned status reads also invalidate earlier preparation; historical
+status remains readable. Repeated access retains the same ciphertext/digest. Calling
+preparation again requires a fresh UUID and creates different encrypted content,
+not a retry of the old plan. This preparation API has no durable UUID registry;
+future dispatch must preserve one exact attempt across uncertain outcomes.
+
+This content is neither persisted authority nor an execution API. Separate status
+and object reads cannot prove a coherent physical snapshot or stable authorization
+mapping between requests. A future enforcing server must atomically compare fresh
+proofs against every original physical tuple and exact envelope condition before
+mutation. Lifecycle drains, RN and running-node capabilities, old reader/writer
+exclusion, durable uncertain-outcome reconciliation and app restoration remain
+unfinished requirements. The session exports `prepareMigration(input, initialHeadValue)`, whose
+`MigrationPreparationInput` record holds the observations as object references (the
+head's plaintext is its own argument, so printing the record exposes no backup) and
+returns an opaque `PreparedMigration`, and `preparedMigration(prepared)`, which returns
+the frozen content as a `PreparedMigrationInfo` record. No activation request comes
+with the export. Never log plaintext, proofs or private identities.
+
+Coalescing does not verify that both credential providers still map to the shared
+tuple. The preserved server candidate accepts one proof per unique target; that
+alone cannot recheck a second provider which has since remapped elsewhere. Retained
+domain labels are necessary, but enforcing that condition remains unresolved before
+any future activation.
+
+### Retained migration outcome observations (exported)
+
+`BackupReadSession::reconcile_migration` compares an opaque retained proposal with
+fresh status reads through both original app and LDK clients, including when their
+original physical tuple was shared. It checks each original principal/store and the
+exact UUID, all-tuples digest, archive presence/hash, initial encrypted-head hash and
+complete component set. Component wire order is irrelevant. It compares the immutable
+initial receipt, never a later mutable head or a substitute wallet export.
+
+Only two matching committed receipts return `ObservedCommitted`; two expected legacy
+receipts return `ObservedUncommitted`. Neither is an atomic snapshot or write/replay
+permit. Read failures, malformed/unsupported responses, remapped providers, mismatched
+receipts, mixed outcomes, superseding reads and owner revocation remain errors.
+Each read obtains a new token with its captured original signer, even when the ordinary
+provider holds a valid cached token. Fresh authentication failure cannot fall back to
+that token. The ten-second deadline includes authentication; the VSS storage POST has
+no automatic retry or redirect. The inherited LNURL GETs retain their own redirect
+policy and uncapped response parsing within that deadline. Cancellation
+abandons pending reads; revocation discards their results. Another session, even with
+the same seed, cannot adopt the handle. Starting reconciliation invalidates preparation
+access and does not restore it. The retained immutable content is used only for comparison.
+
+The session exports it as async `reconcileMigration(prepared)`. Its errors stay typed in
+Swift and Kotlin, and each says whether calling again can help: `MixedOutcome` and
+`SupersededObservation` can clear on another call, and so can `Read` (with the domain
+and the `BackupReadError` cause). Its cause cannot always tell a passing failure from a
+lasting one, so call again later with a back-off: each call is read-only. Treat the outcome as still
+uncertain, never as failed. It has no durable restart adoption.
+Sequential provider reads do not repair the coalesced-provider atomic enforcement gap
+above. Server deployment, app lifecycle admission, legacy-reader exclusion and complete
+coherent capture/restore remain separate prerequisites; no migration is dispatched.
+
+The candidate server may initialize an empty legacy policy row during a status read.
+This client invokes only status and authentication routes; it does not assert that
+server implementation performs zero database writes.
+
 ### Swift (iOS)
 
 ```swift
@@ -262,7 +424,7 @@ have a seed-derived encryption key. Use `vssNewClientWithLnurlAuth` instead.
 - `baseUrl`: VSS server URL (e.g., "https://vss.example.com")
 - `storeId`: Unique identifier for your storage namespace  
 
-#### `vssNewClientWithLnurlAuth(baseUrl: String, storeId: String, mnemonic: String, passphrase: String?, lnurlAuthServerUrl: String) -> Void`
+#### `vssNewClientWithLnurlAuth(baseUrl: String, storeId: String, mnemonic: String, passphrase: String?, lnurlAuthServerUrl: String, keyDomain: String? = null) -> Void`
 Initialize the global VSS client connection with LNURL-auth authentication. Provides automatic JWT token management and data encryption.
 
 - `baseUrl`: VSS server URL (e.g., "https://vss.example.com")
@@ -270,6 +432,7 @@ Initialize the global VSS client connection with LNURL-auth authentication. Prov
 - `mnemonic`: BIP39 mnemonic phrase (12 or 24 words)
 - `passphrase`: Optional BIP39 passphrase (pass `null` if none)
 - `lnurlAuthServerUrl`: LNURL-auth server URL for authentication
+- `keyDomain`: Optional domain to derive the LNURL-auth linking key for, in place of the returned LNURL's domain; the signed callback then goes to the server URL's host, which must be the key domain or one of its subdomains
 
 #### `vssShutdownClient() -> Void`
 Shutdown the VSS client and clean up resources. Optional but recommended for clean application shutdown.
@@ -307,7 +470,7 @@ Delete an item. Returns `true` if item existed and was deleted.
 
 A fully separate client (`LdkVssClient`) with its own key derivation using the full 64-byte BIP39 seed, independent from the app backup client. Use this when LDK operations must be completely isolated from app backup operations.
 
-#### `vssNewLdkClientWithLnurlAuth(baseUrl: String, storeId: String, mnemonic: String, passphrase: String?, lnurlAuthServerUrl: String) -> Void`
+#### `vssNewLdkClientWithLnurlAuth(baseUrl: String, storeId: String, mnemonic: String, passphrase: String?, lnurlAuthServerUrl: String, keyDomain: String? = null) -> Void`
 Initialize the dedicated LDK client with LNURL-auth authentication. This client is fully separate from the app client initialized with `vssNewClientWithLnurlAuth`.
 
 #### `vssShutdownLdkClient() -> Void`
@@ -432,165 +595,3 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 - [VSS Server](https://github.com/lightningdevkit/vss-server) - The VSS server implementation
 - [vss-client-ng](https://crates.io/crates/vss-client-ng) - The underlying Rust client library
 - [UniFFI](https://mozilla.github.io/uniffi-rs/) - The FFI binding generator
-
-### Retained backup read session (exported)
-
-`BackupReadSession` constructs the app and dedicated LDK clients from one full
-wallet seed and one endpoint/store/auth configuration. It preserves the truncated
-app derivation and full-seed LDK derivation. It never combines separately replaced
-global clients. `read(BackupReadTarget, byte_limit)` produces an opaque observation;
-`receipt(&observation)` checks its original session and revocation state. Even a
-second session with identical wallet arguments cannot adopt that observation.
-Typed absence retains the original logical target and owner as well.
-
-`revoke()` permanently closes local read admission and wakes pending reads. A
-cancelled/dropped read schedules no retry. Revocation cannot retract an already
-admitted network request, previously borrowed data or copied plaintext. A receipt
-check is valid only at that instant; it grants no later mutation authority. The
-storage response is capped, while the inherited credential provider's separate
-responses are not. The ten-second deadline covers both credential acquisition and
-storage. No lock is held across a network await.
-
-LDK receipts use the dedicated client's existing V1 namespace/AAD and full-seed
-encryption. A V1 missing-key result says nothing about older V0 objects. This client
-does not control a separately running ldk-node. Equal store IDs do not establish
-physical principal identity, and sequential reads do not prove a coherent archive.
-App lifecycle drains, authoritative principal mapping, old-reader/writer exclusion
-and conditional migration remain separate prerequisites.
-
-The session is exported through UniFFI as the `BackupReadSession` object: the async
-`connect` constructor (`BackupReadSession.connect(...)` in Swift and Kotlin) taking
-the base URL, store ID, LNURL-auth URL and the 64-byte BIP39 seed,
-`revoke()` and async `read(target, maxResponseBytes)`. Observations stay opaque
-`BackupReadObservation` objects, so the revocation check keeps running in Rust.
-On an observation, `details()` returns what was read (`BackupReadDetails`, with no
-plaintext, though its store ID and keys identify the wallet, so do not log it either) and `value()` returns the plaintext;
-both return nothing for an explicit missing key and fail once its session is
-revoked or released, so keep the session until you are done with its observations.
-A pending read keeps a released session alive, so call `revoke()` before `close()`
-when its observations must stop answering at once. No migration or writer is activated by creating or reading a session.
-Do not log observations or plaintext.
-
-- `connect`, `read` and the migration reads below (`readMigrationState`,
-  `reconcileMigration`) block their calling thread until they finish, a read for
-  up to ten seconds, longer while other library calls run first. On Kotlin, call
-  them from `Dispatchers.IO`, never the main thread.
-- `revoke()` ends pending reads only when called from a thread those reads are
-  not blocking.
-- Never pass a closed object (an observation or a prepared migration) to a session
-  call: like any UniFFI object argument, it is not checked for having been closed.
-  Lookups on an object itself (`details()`, `value()`, `state()`) are checked.
-- Like the library's other calls, cancelling the Swift task or Kotlin coroutine
-  does not stop a call, and a cancelled Kotlin `connect` or `read` can keep its
-  native result in memory. Call `revoke()` to end a session's pending reads.
-
-### Original-wallet migration status (exported)
-
-`BackupReadSession::read_migration_state` observes the candidate VSS status contract
-through the original app or LDK credential provider. Each result retains its session
-and domain, including the server-reported physical principal/store. Different
-principals may share the same textual store ID. A renewed proof can return a changed
-mapping; old observations remain unchanged and never authorize a later mutation.
-
-An explicit legacy tuple is distinct from committed `bitkit-migration-v1` metadata.
-Unsupported routes, authorization failures, incomplete or conflicting fields,
-unknown protocols/epochs and over-limit responses remain errors. The storage POST
-has no automatic retry or redirect, a 64 KiB body limit, and a ten-second deadline
-covering credentials and body. The inherited credential provider keeps its own
-challenge/callback redirect and body policies. Dropping a read does not replay it;
-session revocation rejects pending and later results.
-
-The session exports it as async `readMigrationState(domain)`, returning an opaque
-`MigrationObservation`, whose `state()` returns its principal, store
-and policy as a `MigrationStateInfo` record, digests in lowercase hex. No app
-activation comes with the export. A single response cannot
-prove all-tuples coherence, deployed principal mapping or old reader/writer
-exclusion. Before any mutation an enforcing server must atomically recheck fresh
-authorization against the observed original principal/store. Do not serialize
-observations, log identities/proofs or treat status as permission to migrate.
-
-### Immutable migration proposal (exported)
-
-`BackupReadSession::prepare_migration` consumes references to the original session's
-app and LDK status observations, original logical `WALLET` observation and present
-app component observations. Components must already be safe to make immutable;
-ordinary mutable app keys, including same-key USDT retries that re-encrypt, cannot
-be substituted for immutable snapshots. This semantic remains the app's duty.
-LDK operational objects are rejected as components, while LDK policy still
-participates in the proposal. It preserves the legacy archive's encrypted key/AAD and
-exact raw envelope digest; explicit absence is a separate condition. It encrypts
-the supplied initial head once with the original app key, without uploading or
-replacing any object. The app remains responsible for the head schema and complete,
-coherent capture. An opaque wallet value alone cannot prove that completeness.
-
-Every domain must have a positive legacy status. Equal store IDs do not combine
-identities: only an exact match of both reported principal and store coalesces app
-and LDK into one physical tuple, retaining both domain labels. Duplicate/conflicting
-component keys, destructive head/archive collisions, noncanonical UUIDs and inputs
-outside the candidate server's activation limits are rejected. The digest uses the
-server's UTF-8 tuple/key ordering and exact field encoding, including the encrypted
-head and all archive/component conditions. It contains no renewable proof.
-
-Access the frozen result through `prepared_migration`. Another session cannot adopt
-it, even with the same seed. Revocation or starting either domain's next status read
-invalidates access and preparation from earlier status observations. Failed,
-pending and abandoned status reads also invalidate earlier preparation; historical
-status remains readable. Repeated access retains the same ciphertext/digest. Calling
-preparation again requires a fresh UUID and creates different encrypted content,
-not a retry of the old plan. This preparation API has no durable UUID registry;
-future dispatch must preserve one exact attempt across uncertain outcomes.
-
-This content is neither persisted authority nor an execution API. Separate status
-and object reads cannot prove a coherent physical snapshot or stable authorization
-mapping between requests. A future enforcing server must atomically compare fresh
-proofs against every original physical tuple and exact envelope condition before
-mutation. Lifecycle drains, RN and running-node capabilities, old reader/writer
-exclusion, durable uncertain-outcome reconciliation and app restoration remain
-unfinished requirements. The session exports `prepareMigration(input, initialHeadValue)`, whose
-`MigrationPreparationInput` record holds the observations as object references (the
-head's plaintext is its own argument, so printing the record exposes no backup) and
-returns an opaque `PreparedMigration`, and `preparedMigration(prepared)`, which returns
-the frozen content as a `PreparedMigrationInfo` record. No activation request comes
-with the export. Never log plaintext, proofs or private identities.
-
-Coalescing does not verify that both credential providers still map to the shared
-tuple. The preserved server candidate accepts one proof per unique target; that
-alone cannot recheck a second provider which has since remapped elsewhere. Retained
-domain labels are necessary, but enforcing that condition remains unresolved before
-any future activation.
-
-### Retained migration outcome observations (exported)
-
-`BackupReadSession::reconcile_migration` compares an opaque retained proposal with
-fresh status reads through both original app and LDK clients, including when their
-original physical tuple was shared. It checks each original principal/store and the
-exact UUID, all-tuples digest, archive presence/hash, initial encrypted-head hash and
-complete component set. Component wire order is irrelevant. It compares the immutable
-initial receipt, never a later mutable head or a substitute wallet export.
-
-Only two matching committed receipts return `ObservedCommitted`; two expected legacy
-receipts return `ObservedUncommitted`. Neither is an atomic snapshot or write/replay
-permit. Read failures, malformed/unsupported responses, remapped providers, mismatched
-receipts, mixed outcomes, superseding reads and owner revocation remain errors.
-Each read obtains a new token with its captured original signer, even when the ordinary
-provider holds a valid cached token. Fresh authentication failure cannot fall back to
-that token. The ten-second deadline includes authentication; the VSS storage POST has
-no automatic retry or redirect. The inherited LNURL GETs retain their own redirect
-policy and uncapped response parsing within that deadline. Cancellation
-abandons pending reads; revocation discards their results. Another session, even with
-the same seed, cannot adopt the handle. Starting reconciliation invalidates preparation
-access and does not restore it. The retained immutable content is used only for comparison.
-
-The session exports it as async `reconcileMigration(prepared)`. Its errors stay typed in
-Swift and Kotlin, and each says whether calling again can help: `MixedOutcome` and
-`SupersededObservation` can clear on another call, and so can `Read` (with the domain
-and the `BackupReadError` cause). Its cause cannot always tell a passing failure from a
-lasting one, so call again later with a back-off: each call is read-only. Treat the outcome as still
-uncertain, never as failed. It has no durable restart adoption.
-Sequential provider reads do not repair the coalesced-provider atomic enforcement gap
-above. Server deployment, app lifecycle admission, legacy-reader exclusion and complete
-coherent capture/restore remain separate prerequisites; no migration is dispatched.
-
-The candidate server may initialize an empty legacy policy row during a status read.
-This client invokes only status and authentication routes; it does not assert that
-server implementation performs zero database writes.

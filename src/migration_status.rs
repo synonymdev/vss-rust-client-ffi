@@ -61,27 +61,34 @@ pub(crate) struct FreshMigrationReader {
     base_url: String,
     signer: bitcoin::bip32::Xpriv,
     auth_url: String,
+    key_domain: Option<String>,
 }
 
 impl FreshMigrationReader {
-    pub(crate) fn new(base_url: String, signer: bitcoin::bip32::Xpriv, auth_url: String) -> Self {
+    pub(crate) fn new(
+        base_url: String,
+        signer: bitcoin::bip32::Xpriv,
+        auth_url: String,
+        key_domain: Option<String>,
+    ) -> Self {
         Self {
             base_url,
             signer,
             auth_url,
+            key_domain,
         }
     }
 
     async fn read(&self, store_id: &str) -> Result<MigrationState, VssError> {
-        let provider = vss_client_ng::headers::LnurlAuthToJwtProvider::new(
+        let provider = crate::lnurl_auth::lnurl_auth_header_provider(
             self.signer,
             self.auth_url.clone(),
-            std::collections::HashMap::new(),
+            self.key_domain.clone(),
         )
         .map_err(|_| VssError::AuthError {
             error_details: "Original migration credentials are unavailable".into(),
         })?;
-        let reader = ReceiptReader::new(&self.base_url, std::sync::Arc::new(provider))?;
+        let reader = ReceiptReader::new(&self.base_url, provider)?;
         read(&reader, store_id).await
     }
 }
