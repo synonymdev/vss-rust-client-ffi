@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.28 - 2026-12-17
 
 - A backup read session no longer logs in again at once when the login server throttles or answers a login with a failure; only a login request that got no answer is tried once more.
 - Export `BackupReadSession` through UniFFI: one wallet's app and LDK reads with receipts, bound to the session that made them.
