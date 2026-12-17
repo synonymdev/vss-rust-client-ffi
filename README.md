@@ -31,7 +31,7 @@ cargo build --release
 
 `vss_merge_json(category, local, stored)` returns the JSON to apply locally
 and upload. A conditional upload can skip the merge for a known digest.
-Persist merged values before the next upload, including changes to known IDs.
+Apply changes to known IDs as well as new ones.
 
 For `WALLET`, a settled transfer replaces a pending row with the same `id`,
 including its settlement details. A phone holding only allowance checks can
@@ -41,11 +41,22 @@ Nonempty local collections win. Combine `presentedProposalIds` and
 `notifiedRequestIds` from both copies. A local empty `unannouncedOfferIds`
 list still clears dismissed offers.
 
-Save the merged allowance history for each identity before recording the
-digest. On the next upload, `build` can run without `merge`, even after a
-restart. Rebuilding from checks alone would then overwrite the stored
-groups and journal with empty lists. Test two consecutive writes with
-the saved digest and verify the second still includes the history.
+For an identity held only for allowance checks, keep imported history in
+a separate backup copy. Never feed its journal into local payment processing.
+
+1. Pass the phone's own collections to `vss_merge_json`, leaving them empty
+   where it has only checks. Passing the saved copy as local would let stale
+   history override a newer upload from the other phone.
+2. Replace the backup copy for that identity with the merged history before
+   returning success from `merge`. If saving fails, return `Failed`. The
+   client remembers a successful merge even if the subsequent write fails.
+3. In `build`, include the saved history alongside current checks even when
+   `merge` was skipped. Keep it across restarts with the wallet's backup state.
+
+Test a second upload with the saved digest and a retry after a rejected first
+write in the same process. Both must preserve the history. Then have the
+other phone append a group and a journal entry and update its auto-paid
+totals. Verify the next upload from the checks-only phone keeps those updates.
 
 The existing payment recovery rule remains in place. If the local active
 on-chain attempt is missing or null, the merge can recover a stored attempt
