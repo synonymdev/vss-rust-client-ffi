@@ -81,9 +81,6 @@ reader/writer fence, or app activation is enabled by this API.
 `vss_get_with_receipt` stays a Rust source API, not exported through UniFFI.
 The apps read through the exported `BackupReadSession` below.
 
-The checked-in Swift interface is ahead of the binary `Package.swift` pins until
-the next release publishes binaries with these exports.
-
 ### Retained backup read session (exported)
 
 `BackupReadSession` constructs the app and dedicated LDK clients from one full
