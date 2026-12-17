@@ -27,6 +27,70 @@ cargo build --release
 
 ## Usage Examples
 
+### Merging Bitkit backups
+
+Save merged changes before `merge` returns success, including settlements
+and renames for IDs the phone already knows. Return `Failed` if saving
+fails. The client remembers a successful merge even if the subsequent
+write fails. A retry or a later upload with a known digest can call
+`build` without `merge`, including after a restart.
+
+For `WALLET`, a settled transfer replaces a pending row with the same `id`,
+including its settlement details. Combine `presentedProposalIds` and
+`notifiedRequestIds` across copies. A local empty `unannouncedOfferIds`
+list still clears dismissed offers.
+
+Handle `groups`, `journal`, `autoPaidRequestIds` and `autoPaidSatsByAllowance`
+independently for each allowance identity. Keep imported history in a
+separate backup copy scoped to that wallet. Never process another phone's
+journal as local payments.
+
+1. Pass the phone's own collections to `vss_merge_json(category, local, stored)`.
+   A nonempty local collection wins. Keep missing local history empty here
+   so a saved copy cannot override a newer collection from storage.
+2. When the phone lacks a collection, refresh its backup copy from a nonempty
+   merged result. If the result is empty or missing, retain the last saved
+   value. Older writers can upload empty lists or maps.
+3. In every `build`, use each nonempty local collection and fill each gap
+   from the saved copy. Adding a local group must still preserve an imported
+   journal, request IDs and totals.
+
+Test consecutive uploads with the saved digest and a same-process retry
+after a rejected first write. Both must preserve settlements and history.
+Then test a newer upload from the other phone, an empty legacy upload and
+the first local group. Check each collection separately.
+
+The existing payment recovery rule remains in place. If the local active
+on-chain attempt is missing or null, the merge can recover a stored attempt
+with its matching proof. Absence alone cannot establish that a payment ended.
+Clients need an explicit resolution signal to retire an attempt safely and
+must distinguish restoring a lost wallet from importing another phone's live
+send state. See [#57](https://github.com/synonymdev/vss-rust-client-ffi/issues/57).
+
+For `METADATA`, keep `hwWalletNames` as a map of wallet IDs to strings.
+Store each rename as a name and Unix time in milliseconds together in
+`hwWalletRenames`. An older writer can forward the record while changing the
+legacy name. The next merge uses the name in the record.
+
+```json
+{
+  "hwWalletNames": {"w1": "Cold wallet"},
+  "hwWalletRenames": {"w1": {"name": "Cold wallet", "updatedAt": 1797500000000}}
+}
+```
+
+An edit requires a string name, an unsigned integer time and a string entry
+for that wallet in the same copy's legacy map. The latest valid edit wins per
+wallet and updates both maps. Equal times favor the local edit. Without valid
+edits the local name wins when present.
+
+Both apps must save and apply the merged records. On a rename, advance the
+wallet's last known time even if the clock moved backwards. Use the greater
+of the current time and the previous time plus one millisecond, checking for
+overflow. Never advance the time for unrelated writes. This cannot order
+unseen concurrent edits reliably across skewed clocks. Older clients that
+drop unknown fields can still lose rename history.
+
 ### Conditional backup transactions
 
 `vss_put_conditional` (Swift `vssPutConditional`, Kotlin `vssPutConditional`)
