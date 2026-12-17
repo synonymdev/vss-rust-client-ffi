@@ -62,8 +62,20 @@ pub(super) fn valid_key(key: &str) -> Result<(), MigrationPreparationError> {
     Ok(())
 }
 
-// Candidate server's canonical encoding; no proofs or local domain labels are hashed.
-// Callers have already sorted unique physical tuples and component keys.
+// Proposed encoding: vss-server stores `proposal_sha256` as 32 opaque bytes and does
+// not compute it yet, so a future commit route must use this exact layout:
+// - the domain string `vss-store-migration-v1\0` as raw bytes with no length
+//   prefix, then the migration ID;
+// - a u32 big-endian store count, then per store its principal, store ID and
+//   i64 big-endian expected epoch (0);
+// - per store, a presence byte for the archive, then its key and a presence byte
+//   for its ciphertext digest, then the digest;
+// - a presence byte for the initial head, then its key and encrypted value;
+// - a u32 big-endian object count, then each object's key and ciphertext digest.
+// Every field but the counts, epoch and presence bytes is a u32 big-endian length,
+// then its bytes, fixed-size ones (migration ID, digests) included. Callers have
+// already sorted unique physical tuples and component keys in UTF-8 byte order.
+// No proofs or local domain labels are hashed.
 pub(super) fn digest(id: &str, stores: &[PreparedMigrationStore]) -> [u8; 32] {
     let mut hash = sha256::Hash::engine();
     hash.input(b"vss-store-migration-v1\0");
