@@ -470,7 +470,7 @@ impl VssHeaderProvider for FlakyCredentials {
     ) -> Result<HashMap<String, String>, VssHeaderProviderError> {
         match self.0.fetch_add(1, Ordering::SeqCst) {
             0 => Err(VssHeaderProviderError::RequestError {
-                error: "closed idle connection".into(),
+                error: "error sending request for url (http://auth.test/)".into(),
             }),
             _ => Ok(HashMap::new()),
         }
@@ -511,4 +511,46 @@ async fn a_reply_completed_after_the_deadline_is_late() {
         Err(VssError::NetworkError { .. })
     ));
     assert!(within_deadline(async { Ok(()) }).await.is_ok());
+}
+
+struct ThrottledLogin(AtomicUsize, &'static str);
+
+#[async_trait::async_trait]
+impl VssHeaderProvider for ThrottledLogin {
+    async fn get_headers(
+        &self,
+        _: &[u8],
+    ) -> Result<HashMap<String, String>, VssHeaderProviderError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(VssHeaderProviderError::RequestError {
+            error: self.1.into(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_throttled_login_is_not_tried_again() {
+    let server = Server::new().await;
+    // The default provider fails to decode a plain-text 429; the key domain provider
+    // reports the status.
+    for error in [
+        "error decoding response body",
+        "LNURL Auth callback failed with status 429 Too Many Requests",
+    ] {
+        let credentials = Arc::new(ThrottledLogin(AtomicUsize::new(0), error));
+        let client = VssClient::new_with_header_provider(
+            server.url.clone(),
+            "app-store".into(),
+            Arc::clone(&credentials) as Arc<dyn VssHeaderProvider>,
+            Some([42; 32]),
+        )
+        .await
+        .unwrap();
+        assert!(client
+            .get_with_receipt("WALLET".into(), 4096)
+            .await
+            .is_err());
+        assert_eq!(credentials.0.load(Ordering::SeqCst), 1, "{error}");
+    }
+    assert_eq!(server.count.load(Ordering::SeqCst), 0);
 }
