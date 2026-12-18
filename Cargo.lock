@@ -2024,7 +2024,7 @@ dependencies = [
 
 [[package]]
 name = "vss-rust-client-ffi"
-version = "0.5.28"
+version = "0.5.29"
 dependencies = [
  "async-trait",
  "base64",
