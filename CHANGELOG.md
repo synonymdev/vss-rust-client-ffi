@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.29 - 2026-12-18
 
 - `vss_merge_json` keeps the settled transfer when another phone still has a pending row with the same ID.
 - Allowance merges preserve stored groups, journal entries, auto-paid request IDs and totals when the corresponding local collection is empty. Both phones' presented proposal IDs and notified request IDs are combined.
@@ -8,7 +8,7 @@
 
 ## 0.5.28 - 2026-12-17
 
-- Export `BackupReadSession` through UniFFI: one wallet's app and LDK reads with receipts, bound to the session that made them. A login that got no answer is tried once more; a throttled or failed one is not.
+- Export `BackupReadSession` through UniFFI: one wallet's app and LDK reads with receipts, bound to the session that made them. A login that fails before the server answers, such as one sent on a connection the server closed while idle, is tried once more; a throttled or failed one, or one the login timeout cut off, is not.
 - Export the original-wallet migration reads on that session: `readMigrationState` (with each observation's `state()`), `prepareMigration`, `preparedMigration` and `reconcileMigration`.
 - LNURL-auth with a key domain refuses a callback that is not a success, even when its body carries a token.
 - Android: the native library is built for size (opt-level `z`, LTO, one codegen unit), so its arm64 library shrinks from 4.7 MB to 2.8 MB and its armeabi-v7a library from 3.0 MB to 2.0 MB.
