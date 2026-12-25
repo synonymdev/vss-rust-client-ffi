@@ -12,7 +12,8 @@
 //!
 //! The stored map is keyed by BDK descriptor id, which is the SHA-256 of the script at index 0
 //! of the keychain. This module derives those scripts from the wallet seed to tell the receive
-//! entry from the change entry.
+//! entry from the change entry. The seed is given for the call and no private key is kept: the
+//! ids are hashes of public scripts, and they are all that outlives the derivation.
 
 use crate::errors::VssError;
 use crate::implementation::{convert_error, RandEntropySource};
@@ -22,12 +23,14 @@ use bitcoin::hashes::{sha256, Hash};
 use bitcoin::secp256k1::{All, Secp256k1};
 use bitcoin::{CompressedPublicKey, ScriptBuf, XOnlyPublicKey};
 use prost::Message;
+use std::collections::HashSet;
 use vss_client_ng::client::VssClient as ExternalVssClient;
 use vss_client_ng::error::VssError as ExternalVssError;
 use vss_client_ng::types::{GetObjectRequest, ListKeyVersionsRequest, Storable};
 use vss_client_ng::util::key_obfuscator::KeyObfuscator;
 use vss_client_ng::util::retry::RetryPolicy;
 use vss_client_ng::util::storable_builder::StorableBuilder;
+use zeroize::Zeroizing;
 
 const WALLET_NAMESPACE: &str = "bdk_wallet";
 const INDEXER_KEY: &str = "indexer";
@@ -39,11 +42,14 @@ const LEGACY_FALLBACK_SUFFIX: &str = "native_segwit";
 const CHANGE_SET_VERSION: u8 = 1;
 /// ldk-node's `MAX_ONCHAIN_WALLET_ACCOUNT_INDEX`.
 const MAX_ACCOUNT_INDEX: u32 = (1 << 31) - 1;
+/// The highest index of a normal (unhardened) BIP 32 child, so of any address.
+const MAX_ADDRESS_INDEX: u32 = (1 << 31) - 1;
+/// Only pages without keys are followed, and the server sends none that points on. Past this
+/// many the listing is given up as an error.
+const MAX_LIST_PAGES: usize = 100;
 
-/// What reading ldk-node's store needs from the wallet seed. Holds the master private key:
-/// it has no `Debug` and must never be printed.
+/// The keys of ldk-node's VSS store. Neither can spend. No `Debug`: never print them.
 pub(crate) struct LdkStoreKeys {
-    pub(crate) master: Xpriv,
     pub(crate) data_encryption_key: [u8; 32],
     pub(crate) key_obfuscator: KeyObfuscator,
 }
@@ -121,16 +127,60 @@ fn parse_storage_suffix(suffix: &str) -> Option<Account> {
     None
 }
 
-/// The BDK descriptor ids of an account's two keychains.
-struct KeychainIds {
+/// The BDK descriptor ids of an account's two keychains. Hashes of public scripts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeychainIds {
     receive: [u8; 32],
     change: [u8; 32],
 }
 
-/// The ids for both coin types, mainnet (`0'`) and every test network (`1'`): the client is
-/// not told the network, and an id of one never equals an id of the other.
-fn keychain_ids(master: &Xpriv, account: Account) -> Result<[KeychainIds; 2], VssError> {
+/// An account to read: its storage suffix and its descriptor ids for both coin types, mainnet
+/// (`0'`) and every test network (`1'`). The client is not told the network, and an id of one
+/// never equals an id of the other.
+pub(crate) struct AccountToRead {
+    storage_suffix: String,
+    ids: [KeychainIds; 2],
+}
+
+/// Checks the suffixes and derives each account's descriptor ids from the seed. The private
+/// keys derived on the way are erased before this returns.
+pub(crate) fn accounts_to_read(
+    seed: &[u8; 64],
+    storage_suffixes: Vec<String>,
+) -> Result<Vec<AccountToRead>, VssError> {
+    if storage_suffixes.is_empty() {
+        return Err(invalid("no storage suffix given"));
+    }
+    let mut parsed: Vec<(String, Account)> = Vec::new();
+    for suffix in storage_suffixes {
+        let account = parse_storage_suffix(&suffix)
+            .ok_or_else(|| invalid("not a storage suffix of an ldk-node on-chain account"))?;
+        if !parsed.iter().any(|(seen, _)| *seen == suffix) {
+            parsed.push((suffix, account));
+        }
+    }
+
     let secp = Secp256k1::new();
+    let mut master = Xpriv::new_master(bitcoin::Network::Bitcoin, seed)
+        .map_err(|_| invalid("the seed gives no master key"))?;
+    let accounts: Result<Vec<AccountToRead>, VssError> = parsed
+        .into_iter()
+        .map(|(storage_suffix, account)| {
+            Ok(AccountToRead {
+                storage_suffix,
+                ids: keychain_ids(&secp, &master, account)?,
+            })
+        })
+        .collect();
+    master.private_key.non_secure_erase();
+    accounts
+}
+
+fn keychain_ids(
+    secp: &Secp256k1<All>,
+    master: &Xpriv,
+    account: Account,
+) -> Result<[KeychainIds; 2], VssError> {
     let id = |coin_type: u32, keychain: u32| -> Result<[u8; 32], VssError> {
         let derivation = || -> Option<[ChildNumber; 5]> {
             Some([
@@ -141,10 +191,11 @@ fn keychain_ids(master: &Xpriv, account: Account) -> Result<[KeychainIds; 2], Vs
                 ChildNumber::from_normal_idx(0).ok()?,
             ])
         };
-        let key = derivation()
-            .and_then(|path| master.derive_priv(&secp, &path).ok())
+        let mut key = derivation()
+            .and_then(|path| master.derive_priv(secp, &path).ok())
             .ok_or_else(|| invalid("could not derive the wallet keys of an on-chain account"))?;
-        let script = script_pubkey(&secp, account.address_type, &key);
+        let script = script_pubkey(secp, account.address_type, &key);
+        key.private_key.non_secure_erase();
         Ok(sha256::Hash::hash(script.as_bytes()).to_byte_array())
     };
     let ids = |coin_type: u32| -> Result<KeychainIds, VssError> {
@@ -154,6 +205,12 @@ fn keychain_ids(master: &Xpriv, account: Account) -> Result<[KeychainIds; 2], Vs
         })
     };
     Ok([ids(0)?, ids(1)?])
+}
+
+/// Whether the seed is the one the store keys were derived from.
+pub(crate) fn seed_matches(keys: &LdkStoreKeys, seed: &[u8; 64]) -> Result<bool, VssError> {
+    let of_seed = Zeroizing::new(crate::ldk_client::ldk_store_keys(seed)?.data_encryption_key);
+    Ok(*of_seed == keys.data_encryption_key)
 }
 
 /// The script of the single-key descriptors ldk-node builds: `pkh`, `sh(wpkh)`, `wpkh` and a
@@ -271,11 +328,12 @@ pub(crate) fn decode_indexer(bytes: &[u8]) -> Result<Vec<([u8; 32], u32)>, Malfo
     bytes.tlv_stream(&[0], |_, mut map| {
         let count = map.big_size()?;
         let mut decoded = Vec::new();
+        let mut seen = HashSet::new();
         for _ in 0..count {
             let length = map.big_size()?;
             let entry = decode_entry(Bytes(map.take(length)?))?;
             // ldk-node keeps a map, so its writer cannot repeat an id.
-            if decoded.iter().any(|(id, _)| *id == entry.0) {
+            if !seen.insert(entry.0) {
                 return Err(Malformed("descriptor id repeated"));
             }
             decoded.push(entry);
@@ -425,19 +483,42 @@ impl<R: RetryPolicy<E = ExternalVssError>> StoreReader<'_, R> {
         }
 
         // No version key: a store older than the key, which holds wallet keys under the clear
-        // prefix, or a store ldk-node never used.
-        let request = ListKeyVersionsRequest {
-            store_id: self.store_id.to_string(),
-            key_prefix: Some(V0_WALLET_PREFIX.to_string()),
-            page_token: None,
-            page_size: None,
-        };
-        let response = self
-            .client
-            .list_key_versions(&request)
-            .await
-            .map_err(|e| convert_error(e, "ldk_onchain_reveal_indexes"))?;
-        Ok((!response.key_versions.is_empty()).then_some(Schema::V0))
+        // prefix, or a store ldk-node never used. ldk-node decides on the first page alone.
+        // Here "never used" has a cost, so it takes a listing that is proven complete: a first
+        // page as the server builds it, and every page followed to the last. The VSS server
+        // (Rust `postgres_store.rs`, Java `PostgresBackendImpl.java`) sets `global_version` on
+        // every first page, 0 for a store without one, and sets `next_page_token` on every
+        // page, empty on the page that has no keys. A reply without them, such as an empty
+        // body, is not an answer about the store.
+        let mut page_token: Option<String> = None;
+        for page in 0..MAX_LIST_PAGES {
+            let request = ListKeyVersionsRequest {
+                store_id: self.store_id.to_string(),
+                key_prefix: Some(V0_WALLET_PREFIX.to_string()),
+                page_token: page_token.clone(),
+                page_size: None,
+            };
+            let response = self
+                .client
+                .list_key_versions(&request)
+                .await
+                .map_err(|e| convert_error(e, "ldk_onchain_reveal_indexes"))?;
+            if page == 0 && response.global_version.is_none() {
+                return Err(invalid(
+                    "the server's key listing is not a first page: no store version",
+                ));
+            }
+            if !response.key_versions.is_empty() {
+                return Ok(Some(Schema::V0));
+            }
+            match response.next_page_token {
+                Some(token) if token.is_empty() => return Ok(None),
+                Some(token) if page_token.as_ref() != Some(&token) => page_token = Some(token),
+                Some(_) => return Err(invalid("the server's key listing repeats a page")),
+                None => return Err(invalid("the server's key listing has no end mark")),
+            }
+        }
+        Err(invalid("the server's key listing does not end"))
     }
 
     async fn indexer(
@@ -464,20 +545,8 @@ pub(crate) async fn read_reveal_indexes<R: RetryPolicy<E = ExternalVssError>>(
     client: &ExternalVssClient<R>,
     store_id: &str,
     keys: &LdkStoreKeys,
-    storage_suffixes: Vec<String>,
+    accounts: Vec<AccountToRead>,
 ) -> Result<Vec<LdkOnchainRevealIndex>, VssError> {
-    if storage_suffixes.is_empty() {
-        return Err(invalid("no storage suffix given"));
-    }
-    let mut accounts: Vec<(String, Account)> = Vec::new();
-    for suffix in storage_suffixes {
-        let account = parse_storage_suffix(&suffix)
-            .ok_or_else(|| invalid("not a storage suffix of an ldk-node on-chain account"))?;
-        if !accounts.iter().any(|(seen, _)| *seen == suffix) {
-            accounts.push((suffix, account));
-        }
-    }
-
     let reader = StoreReader {
         client,
         store_id,
@@ -488,7 +557,8 @@ pub(crate) async fn read_reveal_indexes<R: RetryPolicy<E = ExternalVssError>>(
     };
 
     let mut results = Vec::new();
-    for (suffix, account) in accounts {
+    for account in accounts {
+        let suffix = account.storage_suffix;
         let mut stored = reader.indexer(schema, &suffix).await?;
         if stored.is_none() && suffix == LEGACY_FALLBACK_SUFFIX {
             stored = reader.indexer(schema, "").await?;
@@ -496,14 +566,18 @@ pub(crate) async fn read_reveal_indexes<R: RetryPolicy<E = ExternalVssError>>(
         let Some(stored) = stored else {
             continue;
         };
-        let entries = decode_indexer(&stored).map_err(|e| {
+        let unreadable = |reason: &str| {
             invalid(&format!(
                 "could not read ldk-node's on-chain wallet index of {}: {}",
-                suffix, e.0
+                suffix, reason
             ))
-        })?;
-        let ids = keychain_ids(&keys.master, account)?;
-        results.push(attribute(suffix, &entries, &ids));
+        };
+        let entries = decode_indexer(&stored).map_err(|e| unreadable(e.0))?;
+        // ldk-node's reader takes any u32, but no address has an index above this.
+        if entries.iter().any(|(_, index)| *index > MAX_ADDRESS_INDEX) {
+            return Err(unreadable("index out of range"));
+        }
+        results.push(attribute(suffix.clone(), &entries, &account.ids));
     }
     Ok(results)
 }

@@ -4822,17 +4822,29 @@ public func vssLdkListKeys(namespace: LdkNamespace)async throws  -> [KeyVersion]
  * `storage_suffixes` names the accounts as ldk-node does: `legacy`, `nested_segwit`,
  * `native_segwit` or `taproot` for account 0, and `<type>_<n>` for account `n` from 1.
  *
+ * `mnemonic` and `passphrase` must be the ones the LDK client was created with. They tell the
+ * receive keychain from the change keychain. The seed and the keys derived from it are erased
+ * before the call returns, and the client keeps none of them.
+ *
  * `Ok` holds one record per account that has a stored index. An account that is absent has
  * none: ldk-node revealed no address for it. `Ok` is empty when ldk-node never wrote to this
- * store. Every failure to read is an `Err` and never looks like an absent account: no
- * connection, a rejected login, a server error, a value that cannot be decrypted or decoded,
- * an unknown schema or serialization version, an unknown suffix or an empty list.
+ * store.
+ *
+ * An empty `Ok` does not prove that the wallet is new. A wrong store ID, or a client created
+ * with another wallet's mnemonic, addresses a store that holds nothing for this wallet and
+ * gives the same empty answer. The caller must know from elsewhere that it is asking the
+ * store this wallet's ldk-node used.
+ *
+ * Every failure to read is an `Err` and never looks like an absent account: no connection, a
+ * rejected login, a server error, a key listing that is not complete, a value that cannot be
+ * decrypted or decoded, an unknown schema or serialization version, an index no address can
+ * have, an unknown suffix, an empty list or a mnemonic that is not the client's.
  */
-public func vssLdkOnchainRevealIndexes(storageSuffixes: [String])async throws  -> [LdkOnchainRevealIndex]  {
+public func vssLdkOnchainRevealIndexes(storageSuffixes: [String], mnemonic: String, passphrase: String? = nil)async throws  -> [LdkOnchainRevealIndex]  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_vss_rust_client_ffi_fn_func_vss_ldk_onchain_reveal_indexes(FfiConverterSequenceString.lower(storageSuffixes)
+                uniffi_vss_rust_client_ffi_fn_func_vss_ldk_onchain_reveal_indexes(FfiConverterSequenceString.lower(storageSuffixes),FfiConverterString.lower(mnemonic),FfiConverterOptionString.lower(passphrase)
                 )
             },
             pollFunc: ffi_vss_rust_client_ffi_rust_future_poll_rust_buffer,
@@ -5275,7 +5287,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_list_keys() != 49379) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_onchain_reveal_indexes() != 6245) {
+    if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_onchain_reveal_indexes() != 37355) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_store() != 54548) {

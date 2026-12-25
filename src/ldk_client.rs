@@ -59,8 +59,8 @@ pub struct LdkVssClient {
     store_keys: Arc<LdkStoreKeys>,
 }
 
-/// Derives what ldk-node derives from the wallet seed for its VSS store: the master key, and
-/// from the key at `m/877'` the data encryption key and the key obfuscator.
+/// Derives what ldk-node derives from the wallet seed for its VSS store: from the key at
+/// `m/877'`, the data encryption key and the key obfuscator. No wallet key is kept.
 pub(crate) fn ldk_store_keys(seed: &[u8; 64]) -> Result<LdkStoreKeys, VssError> {
     let secp = Secp256k1::new();
     let ldk_master_xprv =
@@ -82,7 +82,6 @@ pub(crate) fn ldk_store_keys(seed: &[u8; 64]) -> Result<LdkStoreKeys, VssError> 
     let (data_encryption_key, obfuscation_master_key) =
         derive_data_encryption_and_obfuscation_keys(&vss_seed);
     Ok(LdkStoreKeys {
-        master: ldk_master_xprv,
         data_encryption_key,
         key_obfuscator: KeyObfuscator::new(obfuscation_master_key),
     })
@@ -141,15 +140,25 @@ impl LdkVssClient {
     }
 
     /// The highest address indexes ldk-node revealed, per on-chain account. Reads only.
+    /// `seed` must be the seed this client was made with; it is used to tell the receive
+    /// keychain from the change keychain and is not kept.
     pub async fn onchain_reveal_indexes(
         &self,
         storage_suffixes: Vec<String>,
+        seed: &[u8; 64],
     ) -> Result<Vec<LdkOnchainRevealIndex>, VssError> {
+        if !crate::ldk_onchain::seed_matches(&self.store_keys, seed)? {
+            return Err(VssError::InvalidData {
+                error_details: "the mnemonic is not the one the LDK client was created with"
+                    .to_string(),
+            });
+        }
+        let accounts = crate::ldk_onchain::accounts_to_read(seed, storage_suffixes)?;
         crate::ldk_onchain::read_reveal_indexes(
             &self.inner,
             &self.store_id,
             &self.store_keys,
-            storage_suffixes,
+            accounts,
         )
         .await
     }

@@ -671,17 +671,41 @@ pub async fn vss_ldk_list_all_keys() -> Result<Vec<KeyVersion>, VssError> {
 /// `storage_suffixes` names the accounts as ldk-node does: `legacy`, `nested_segwit`,
 /// `native_segwit` or `taproot` for account 0, and `<type>_<n>` for account `n` from 1.
 ///
+/// `mnemonic` and `passphrase` must be the ones the LDK client was created with. They tell the
+/// receive keychain from the change keychain. The seed and the keys derived from it are erased
+/// before the call returns, and the client keeps none of them.
+///
 /// `Ok` holds one record per account that has a stored index. An account that is absent has
 /// none: ldk-node revealed no address for it. `Ok` is empty when ldk-node never wrote to this
-/// store. Every failure to read is an `Err` and never looks like an absent account: no
-/// connection, a rejected login, a server error, a value that cannot be decrypted or decoded,
-/// an unknown schema or serialization version, an unknown suffix or an empty list.
-#[uniffi::export]
+/// store.
+///
+/// An empty `Ok` does not prove that the wallet is new. A wrong store ID, or a client created
+/// with another wallet's mnemonic, addresses a store that holds nothing for this wallet and
+/// gives the same empty answer. The caller must know from elsewhere that it is asking the
+/// store this wallet's ldk-node used.
+///
+/// Every failure to read is an `Err` and never looks like an absent account: no connection, a
+/// rejected login, a server error, a key listing that is not complete, a value that cannot be
+/// decrypted or decoded, an unknown schema or serialization version, an index no address can
+/// have, an unknown suffix, an empty list or a mnemonic that is not the client's.
+#[uniffi::export(default(passphrase = None))]
 pub async fn vss_ldk_onchain_reveal_indexes(
     storage_suffixes: Vec<String>,
+    mnemonic: String,
+    passphrase: Option<String>,
 ) -> Result<Vec<LdkOnchainRevealIndex>, VssError> {
+    use zeroize::{Zeroize, Zeroizing};
+
+    let mnemonic = Zeroizing::new(mnemonic);
+    let passphrase = Zeroizing::new(passphrase.unwrap_or_default());
     execute_async!(async move {
         let client = try_get_ldk_client()?;
-        client.onchain_reveal_indexes(storage_suffixes).await
+        // The parse error can quote a word of the phrase, so it is dropped.
+        let mut parsed = Mnemonic::from_str(&mnemonic).map_err(|_| VssError::InvalidData {
+            error_details: "invalid mnemonic".to_string(),
+        })?;
+        let seed = Zeroizing::new(parsed.to_seed(passphrase.as_str()));
+        parsed.zeroize();
+        client.onchain_reveal_indexes(storage_suffixes, &seed).await
     })
 }

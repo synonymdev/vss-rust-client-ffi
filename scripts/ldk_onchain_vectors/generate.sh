@@ -6,7 +6,9 @@
 # The clone is only read (git archive). The export, with vss_vector_gen.rs added as a test
 # module, is built in the work dir (default: a new temporary folder), which needs about 3 GB.
 # Stored values are encrypted with a random nonce, so the file differs on every run; the
-# plaintexts, keys and expected indexes do not.
+# plaintexts, keys and expected indexes do not. To check that, write a second file with
+# VSS_VECTORS_OUT=/some/other.json and compare the two after decryption:
+#   VSS_VECTORS_COMPARE=/some/other.json cargo test --lib a_fresh_run_of_the_generator -- --ignored
 set -euo pipefail
 
 LDK_NODE_TAG="v0.7.0-rc.94"
@@ -16,7 +18,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 clone="${1:?usage: generate.sh <ldk-node clone> [work dir]}"
 work="${2:-$(mktemp -d)}"
-out="$repo/src/ldk_onchain/vectors.json"
+out="${VSS_VECTORS_OUT:-$repo/src/ldk_onchain/vectors.json}"
 
 commit="$(git -C "$clone" rev-parse "$LDK_NODE_TAG^{commit}")"
 if [ "$commit" != "$LDK_NODE_COMMIT" ]; then

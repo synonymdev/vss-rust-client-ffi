@@ -40,12 +40,29 @@ fn store(store_id: &str) -> Value {
         .unwrap()
 }
 
-fn keys(passphrase: &str) -> LdkStoreKeys {
-    let mnemonic = bip39::Mnemonic::from_str(vectors()["mnemonic"].as_str().unwrap()).unwrap();
-    ldk_store_keys(&mnemonic.to_seed(passphrase)).unwrap()
+/// The test wallet with a passphrase: its seed and the store keys derived from it.
+struct Wallet {
+    seed: [u8; 64],
+    store: LdkStoreKeys,
 }
 
-fn keys_of(store: &Value) -> LdkStoreKeys {
+impl std::ops::Deref for Wallet {
+    type Target = LdkStoreKeys;
+    fn deref(&self) -> &LdkStoreKeys {
+        &self.store
+    }
+}
+
+fn keys(passphrase: &str) -> Wallet {
+    let mnemonic = bip39::Mnemonic::from_str(vectors()["mnemonic"].as_str().unwrap()).unwrap();
+    let seed = mnemonic.to_seed(passphrase);
+    Wallet {
+        seed,
+        store: ldk_store_keys(&seed).unwrap(),
+    }
+}
+
+fn keys_of(store: &Value) -> Wallet {
     keys(store["passphrase"].as_str().unwrap())
 }
 
@@ -76,8 +93,30 @@ enum Fault {
     NotAResponse,
 }
 
+/// How the server answers a key listing.
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Listing {
+    /// As the VSS server does: the store version on the first page, an end mark on a page
+    /// without keys.
+    #[default]
+    AsTheServer,
+    /// 200 with no body, which decodes as a reply with no field set.
+    EmptyBody,
+    /// A complete reply but for the store version.
+    NoStoreVersion,
+    /// This many pages without keys and with a token to a next page, then as the server.
+    EmptyPagesFirst(usize),
+    /// A page without keys and without an end mark.
+    NoEndMark,
+    /// Every page is empty and points to another.
+    Endless,
+    /// Every page is empty and points to itself.
+    SamePage,
+}
+
 #[derive(Default)]
 struct State {
+    listing: Listing,
     kvs: Kvs,
     /// The path of every request received.
     requests: Vec<String>,
@@ -134,11 +173,18 @@ impl Server {
     async fn read(
         &self,
         store_id: &str,
-        keys: &LdkStoreKeys,
+        keys: &Wallet,
         suffixes: &[&str],
     ) -> Result<Vec<LdkOnchainRevealIndex>, VssError> {
         let suffixes = suffixes.iter().map(|suffix| suffix.to_string()).collect();
-        read_reveal_indexes(&self.client(), store_id, keys, suffixes).await
+        let accounts = accounts_to_read(&keys.seed, suffixes)?;
+        read_reveal_indexes(&self.client(), store_id, keys, accounts).await
+    }
+
+    fn list(&self, listing: Listing) {
+        let mut state = self.state.lock().unwrap();
+        state.requests.clear();
+        state.listing = listing;
     }
 
     fn fail(&self, request: usize, fault: Fault, onwards: bool) {
@@ -206,6 +252,30 @@ fn reply(state: &Mutex<State>, path: String, body: Vec<u8>) -> Option<(u16, Vec<
         })
     } else if path.ends_with("/listKeyVersions") {
         let request = ListKeyVersionsRequest::decode(body.as_slice()).unwrap();
+        let page: usize = match &request.page_token {
+            None => 0,
+            Some(token) => token.trim_start_matches("page").parse().unwrap(),
+        };
+        let first_page_version = request.page_token.is_none().then_some(0);
+        let empty_page = |next: Option<String>| ListKeyVersionsResponse {
+            key_versions: vec![],
+            next_page_token: next,
+            global_version: first_page_version,
+        };
+        let next = Some(format!("page{}", page + 1));
+        match state.listing {
+            Listing::EmptyBody => return Some((200, vec![])),
+            Listing::NoEndMark => return Some((200, empty_page(None).encode_to_vec())),
+            Listing::Endless => return Some((200, empty_page(next).encode_to_vec())),
+            Listing::SamePage => {
+                let same = Some("page7".to_string());
+                return Some((200, empty_page(same).encode_to_vec()));
+            }
+            Listing::EmptyPagesFirst(pages) if page < pages => {
+                return Some((200, empty_page(next).encode_to_vec()))
+            }
+            _ => {}
+        }
         let prefix = request.key_prefix.unwrap_or_default();
         let key_versions = state
             .kvs
@@ -220,7 +290,10 @@ fn reply(state: &Mutex<State>, path: String, body: Vec<u8>) -> Option<(u16, Vec<
         let response = ListKeyVersionsResponse {
             key_versions,
             next_page_token: Some(String::new()),
-            global_version: None,
+            global_version: match state.listing {
+                Listing::NoStoreVersion => None,
+                _ => first_page_version,
+            },
         };
         Some((200, response.encode_to_vec()))
     } else {
@@ -588,8 +661,8 @@ async fn failures_keep_their_kind() {
     let retry = ExponentialBackoffRetryPolicy::new(std::time::Duration::from_millis(1))
         .with_max_attempts(1);
     let client: ExternalVssClient<Retry> = ExternalVssClient::new(url, retry);
-    let suffixes = vec!["native_segwit".to_string()];
-    let offline = read_reveal_indexes(&client, "v1_both", &store_keys, suffixes).await;
+    let accounts = accounts_to_read(&store_keys.seed, vec!["native_segwit".to_string()]).unwrap();
+    let offline = read_reveal_indexes(&client, "v1_both", &store_keys, accounts).await;
     assert!(offline.is_err());
 }
 
@@ -767,7 +840,8 @@ async fn a_stored_index_that_cannot_be_read_is_an_error() {
         let store_keys = keys("");
         async move {
             let suffixes = vec!["native_segwit".to_string(), "taproot".to_string()];
-            read_reveal_indexes(&client, "v1_both", &store_keys, suffixes).await
+            let accounts = accounts_to_read(&store_keys.seed, suffixes).unwrap();
+            read_reveal_indexes(&client, "v1_both", &store_keys, accounts).await
         }
     };
 
@@ -1109,7 +1183,9 @@ async fn errors_name_no_key_and_no_secret() {
     let secrets = [
         native.clone(),
         store_keys.key_obfuscator.obfuscate("indexer"),
-        store_keys.master.to_string(),
+        Xpriv::new_master(bitcoin::Network::Bitcoin, &store_keys.seed)
+            .unwrap()
+            .to_string(),
         "abandon".to_string(),
         "xprv".to_string(),
     ];
@@ -1121,10 +1197,181 @@ async fn errors_name_no_key_and_no_secret() {
     }
 }
 
+/// The reply to the key listing decides between a schema V0 store and a store ldk-node never
+/// used. Only a complete listing may say "never used".
+#[tokio::test]
+async fn only_a_complete_key_listing_says_that_the_store_is_unused() {
+    let store_keys = keys("");
+    let server = Server::with_vectors().await;
+    let read = |store_id: &'static str| server.read(store_id, &store_keys, &ALL_TYPES);
+
+    // A real empty store, as the VSS server answers for it.
+    assert_eq!(read("never_used").await.unwrap(), []);
+
+    // 200 with an empty body, and a reply without the store version.
+    for listing in [Listing::EmptyBody, Listing::NoStoreVersion] {
+        server.list(listing);
+        assert_invalid(read("never_used").await, "not a first page");
+        assert_invalid(read("v0_both").await, "not a first page");
+    }
+
+    // Empty pages that point on are followed: to the keys of a V0 store, or to the end.
+    server.list(Listing::EmptyPagesFirst(3));
+    assert_eq!(read("v0_both").await.unwrap().len(), 3);
+    let listed = |server: &Server| {
+        let paths = server.requests();
+        paths
+            .iter()
+            .filter(|path| path.ends_with("/listKeyVersions"))
+            .count()
+    };
+    server.list(Listing::EmptyPagesFirst(3));
+    assert_eq!(read("never_used").await.unwrap(), []);
+    assert_eq!(listed(&server), 4);
+
+    // A listing that never proves its end.
+    server.list(Listing::NoEndMark);
+    assert_invalid(read("never_used").await, "no end mark");
+    server.list(Listing::SamePage);
+    assert_invalid(read("never_used").await, "repeats a page");
+    server.list(Listing::Endless);
+    assert_invalid(read("never_used").await, "does not end");
+    assert_eq!(listed(&server), 100);
+
+    // A store with a version key is not listed at all.
+    server.list(Listing::EmptyBody);
+    assert_eq!(read("v1_receive_only").await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_index_no_address_can_have_is_an_error() {
+    let store_keys = keys("");
+    let server = Server::with_vectors().await;
+    let native = v1_key(&store_keys, "native_segwit", "indexer");
+    let plaintext = decrypt(
+        &store_keys,
+        &server.get("v1_receive_only", &native),
+        native.as_bytes(),
+    );
+    assert_eq!(plaintext.len(), 47);
+    let with_index = |index: u32| {
+        let mut bytes = plaintext.clone();
+        bytes[43..47].copy_from_slice(&index.to_be_bytes());
+        encrypt(&store_keys, &bytes, native.as_bytes())
+    };
+
+    server.put("v1_receive_only", &native, with_index((1 << 31) - 1));
+    assert_eq!(
+        server
+            .read("v1_receive_only", &store_keys, &["native_segwit"])
+            .await
+            .unwrap(),
+        [record("native_segwit", Some((1 << 31) - 1), None)]
+    );
+    for index in [1 << 31, u32::MAX] {
+        server.put("v1_receive_only", &native, with_index(index));
+        let result = server
+            .read("v1_receive_only", &store_keys, &["native_segwit"])
+            .await;
+        assert_invalid(result, "index out of range");
+    }
+}
+
+#[test]
+fn the_seed_is_checked_against_the_client_and_no_wallet_key_is_kept() {
+    let wallet = keys("");
+    assert!(seed_matches(&wallet, &wallet.seed).unwrap());
+    assert!(!seed_matches(&wallet, &keys("other").seed).unwrap());
+
+    // What is kept of the seed for the read is the ids alone, and they are script hashes.
+    let accounts = accounts_to_read(&wallet.seed, vec!["native_segwit".to_string()]).unwrap();
+    let first_receive_script =
+        bitcoin::Address::from_str("bcrt1q6rz28mcfaxtmd6v789l9rrlrusdprr9pz3cppk")
+            .unwrap()
+            .assume_checked()
+            .script_pubkey();
+    assert_eq!(
+        accounts[0].ids[1].receive,
+        sha256::Hash::hash(first_receive_script.as_bytes()).to_byte_array()
+    );
+}
+
+/// 80,000 entries took 14.6 s in a debug build while repeated ids were searched for in a list.
+#[test]
+fn many_entries_decode_quickly() {
+    let count: u32 = 80_000;
+    let mut map = vec![0xfe];
+    map.extend_from_slice(&count.to_be_bytes());
+    for entry in 0..count {
+        let mut id = [0u8; 32];
+        id[..4].copy_from_slice(&entry.to_be_bytes());
+        map.extend_from_slice(&[42, 0, 34, 0, 32]);
+        map.extend_from_slice(&id);
+        map.extend_from_slice(&[2, 4, 0, 0, 0, 1]);
+    }
+    let mut bytes = vec![1, 0, 0xfe];
+    bytes.extend_from_slice(&(map.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(&map);
+
+    let started = std::time::Instant::now();
+    assert_eq!(decode_indexer(&bytes).unwrap().len(), count as usize);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+    // The repeated id is still found, at the very end.
+    let last = bytes.len() - 43;
+    let first_entry = bytes[12..55].to_vec();
+    bytes[last..].copy_from_slice(&first_entry);
+    assert_eq!(
+        decode_indexer(&bytes),
+        Err(Malformed("descriptor id repeated"))
+    );
+}
+
+/// Compares this file's vectors with a fresh run of the generator, given in
+/// `VSS_VECTORS_COMPARE`. Stored values are encrypted with a random nonce, so they are compared
+/// after decryption; everything else must be equal as it is.
+#[test]
+#[ignore = "needs a second vectors file from scripts/ldk_onchain_vectors/generate.sh"]
+fn a_fresh_run_of_the_generator_gives_the_same_vectors() {
+    let path = std::env::var("VSS_VECTORS_COMPARE").expect("set VSS_VECTORS_COMPARE");
+    let fresh: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let committed = vectors();
+
+    let plain = |vectors: &Value| {
+        let mut vectors = vectors.clone();
+        let mut objects = 0;
+        for store in vectors["stores"].as_array_mut().unwrap() {
+            let wallet = keys(store["passphrase"].as_str().unwrap());
+            let v0 = store["schema"] == "V0";
+            for kv in store["kvs"].as_array_mut().unwrap() {
+                let key = kv[0].as_str().unwrap().to_string();
+                let stored = base64::engine::general_purpose::STANDARD
+                    .decode(kv[1].as_str().unwrap())
+                    .unwrap();
+                let associated_data = if v0 { &[][..] } else { key.as_bytes() };
+                kv[1] = Value::String(format!(
+                    "{:02x?}",
+                    decrypt(&wallet, &stored, associated_data)
+                ));
+                objects += 1;
+            }
+        }
+        (vectors, objects)
+    };
+    let (committed, committed_objects) = plain(&committed);
+    let (fresh, fresh_objects) = plain(&fresh);
+    assert!(committed_objects > 150);
+    assert_eq!(committed_objects, fresh_objects);
+    assert!(committed == fresh, "the vectors differ from a fresh run");
+}
+
 #[tokio::test]
 async fn the_exported_call_needs_the_ldk_client() {
     let _guard = crate::FFI_TEST_LOCK.lock().await;
     crate::vss_shutdown_ldk_client();
-    let result = crate::vss_ldk_onchain_reveal_indexes(vec!["native_segwit".to_string()]).await;
+    let mnemonic = vectors()["mnemonic"].as_str().unwrap().to_string();
+    let result =
+        crate::vss_ldk_onchain_reveal_indexes(vec!["native_segwit".to_string()], mnemonic, None)
+            .await;
     assert!(matches!(result, Err(VssError::ConnectionError { .. })));
 }
