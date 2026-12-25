@@ -396,6 +396,15 @@ let keys = try await vssLdkListKeys(namespace: .monitors)
 // List all keys across all namespaces
 let allKeys = try await vssLdkListAllKeys()
 
+// The address indexes ldk-node revealed, per on-chain account (read only, no node needed).
+// An account missing from the result revealed no address; a failed read throws.
+let revealed = try await vssLdkOnchainRevealIndexes(
+    storageSuffixes: ["legacy", "nested_segwit", "native_segwit", "taproot", "native_segwit_1"]
+)
+for account in revealed {
+    print(account.storageSuffix, account.receiveIndex as Any, account.changeIndex as Any)
+}
+
 // Clean shutdown
 vssShutdownLdkClient()
 ```
@@ -475,6 +484,13 @@ val keys = vssLdkListKeys(namespace = LdkNamespace.Monitors)
 
 // List all keys across all namespaces
 val allKeys = vssLdkListAllKeys()
+
+// The address indexes ldk-node revealed, per on-chain account (read only, no node needed).
+// An account missing from the result revealed no address; a failed read throws.
+val revealed = vssLdkOnchainRevealIndexes(
+    storageSuffixes = listOf("legacy", "nested_segwit", "native_segwit", "taproot", "native_segwit_1")
+)
+revealed.forEach { println("${it.storageSuffix} ${it.receiveIndex} ${it.changeIndex}") }
 
 // Clean shutdown
 vssShutdownLdkClient()
@@ -558,6 +574,17 @@ List keys in a namespace using the dedicated LDK client.
 #### `vssLdkListAllKeys() -> [KeyVersion]`
 List all keys across all singleton LDK namespaces using the dedicated LDK client.
 
+#### `vssLdkOnchainRevealIndexes(storageSuffixes: [String]) -> [LdkOnchainRevealIndex]`
+Read the highest address indexes ldk-node revealed for the given on-chain accounts, from the BDK wallet data ldk-node keeps in VSS. No node has to run. The call only gets objects and lists keys: it writes and deletes nothing, and it does not create ldk-node's schema version key.
+
+- `storageSuffixes` names the accounts the way ldk-node names their storage: `legacy`, `nested_segwit`, `native_segwit` or `taproot` for account 0, and `<type>_<n>` (for example `native_segwit_1`) for account `n` from 1. An unknown suffix or an empty list is an error.
+- The result holds one record per account that has a stored index. An account that is missing from the result has none: ldk-node revealed no address for it. The result is empty when ldk-node never wrote to the store.
+- Any failure to read throws, and never looks like a missing account: no connection, a rejected login, a server error, a value that cannot be decrypted or decoded, an unknown schema version or serialization version.
+- Both store layouts of ldk-node are read: schema V1 (obfuscated namespaces, the stored key as associated data) and schema V0 (clear namespaces, no associated data). For native segwit account 0 the call falls back to the key with an empty namespace, where ldk-node before v0.7.0-rc.20 kept its only wallet.
+- The receive entry and the change entry are told apart by deriving the account's keys from the seed, for mainnet and for the test networks.
+
+The format was checked against ldk-node v0.7.0-rc.94. The test vectors in `src/ldk_onchain/vectors.json` were written by that version's own store, wallet and serializer code; see [Test vectors from ldk-node](#test-vectors-from-ldk-node).
+
 ### Data Types
 
 #### `VssItem`
@@ -578,6 +605,12 @@ List all keys across all singleton LDK namespaces using the dedicated LDK client
 - `Monitors` - Channel monitors
 - `MonitorUpdates(monitorId)` - Updates for a specific monitor
 - `ArchivedMonitors` - Archived channel monitors
+
+#### `LdkOnchainRevealIndex`
+- `storageSuffix: String` - The account, as passed in
+- `receiveIndex: UInt32?` - Last revealed index of the receive keychain (`m/purpose'/coin'/account'/0/index`), counted from 0. `nil` when no receive address was revealed
+- `changeIndex: UInt32?` - The same for the change keychain (`.../1/index`)
+- `unidentifiedIndex: UInt32?` - Highest index stored for a keychain that is neither of the two. ldk-node writes no such entry, so expect `nil`. If it is set, treat it as a receive index as well: revealing too many addresses is safe, too few is not
 
 #### `VssError`
 Error enum with detailed error information for different failure scenarios.
@@ -639,6 +672,18 @@ cargo run --bin uniffi-bindgen generate \
     --language swift \
     --out-dir ./test_bindings
 ```
+
+### Test vectors from ldk-node
+
+`src/ldk_onchain/vectors.json` holds VSS stores and decoder inputs for `vssLdkOnchainRevealIndexes`. They are not written by this crate: `scripts/ldk_onchain_vectors/generate.sh` exports ldk-node at the tag the Bitkit apps pin (v0.7.0-rc.94), adds `vss_vector_gen.rs` to it as a test module and runs it. ldk-node's `VssStore` builds the keys and encrypts, its wallet persister creates the wallets and reveals addresses, and the file records what ldk-node then reports. For the decoder inputs it records whether ldk-node's own reader accepts each one.
+
+```bash
+# Needs a clone of synonymdev/ldk-node (it is only read) and about 3 GB for the build
+scripts/ldk_onchain_vectors/generate.sh ../ldk-node
+cargo test ldk_onchain --lib
+```
+
+The stored values are encrypted with a random nonce, so the file changes on every run. To check another ldk-node version, change the tag and commit at the top of the script.
 
 ## Architecture
 

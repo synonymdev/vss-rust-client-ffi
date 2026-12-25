@@ -52,6 +52,10 @@ The critical difference: app client truncates the 64-byte BIP39 seed to 32 bytes
 
 `LdkNamespace` enum maps to ldk-node's storage layout: `Default`, `Monitors`, `MonitorUpdates { monitor_id }`, `ArchivedMonitors`. Each namespace becomes a key prefix in VSS.
 
+### ldk-node's on-chain wallet indexes (`ldk_onchain.rs`)
+
+`vss_ldk_onchain_reveal_indexes` reads `bdk_wallet/<storage suffix>/indexer` in ldk-node's schema V0 or V1 and decodes it with its own TLV reader. It must stay read only, and "not found" must stay apart from "could not read". Its vectors (`src/ldk_onchain/vectors.json`) come from ldk-node's code through `scripts/ldk_onchain_vectors/generate.sh`; do not write them by hand.
+
 ### Retry Policy
 
 Exponential backoff (10ms base, 10ms jitter, max 10 attempts, 15s total). Skips retry for NoSuchKey, InvalidRequest, and Conflict errors.
