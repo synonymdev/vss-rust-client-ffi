@@ -1785,6 +1785,127 @@ public func FfiConverterTypeKeyVersion_lower(_ value: KeyVersion) -> RustBuffer 
 }
 
 
+/**
+ * The highest address indexes ldk-node revealed for one on-chain account, read from its wallet
+ * data in VSS. An index is the last one revealed, counted from 0: `None` means the keychain
+ * revealed no address, `Some(0)` that it revealed the first one.
+ */
+public struct LdkOnchainRevealIndex {
+    /**
+     * The account, as ldk-node names its storage: `legacy`, `nested_segwit`, `native_segwit`
+     * or `taproot` for account 0, and `<type>_<n>` for account `n`.
+     */
+    public var storageSuffix: String
+    /**
+     * Receive keychain (`m/purpose'/coin'/account'/0/index`).
+     */
+    public var receiveIndex: UInt32?
+    /**
+     * Change keychain (`m/purpose'/coin'/account'/1/index`).
+     */
+    public var changeIndex: UInt32?
+    /**
+     * The highest index stored for a keychain that is neither of the two above. ldk-node
+     * writes no such entry, so this is `None` for its stores. If it is ever set, treat it as
+     * a receive index too: revealing too many addresses is safe, too few is not.
+     */
+    public var unidentifiedIndex: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The account, as ldk-node names its storage: `legacy`, `nested_segwit`, `native_segwit`
+         * or `taproot` for account 0, and `<type>_<n>` for account `n`.
+         */storageSuffix: String,
+        /**
+         * Receive keychain (`m/purpose'/coin'/account'/0/index`).
+         */receiveIndex: UInt32?,
+        /**
+         * Change keychain (`m/purpose'/coin'/account'/1/index`).
+         */changeIndex: UInt32?,
+        /**
+         * The highest index stored for a keychain that is neither of the two above. ldk-node
+         * writes no such entry, so this is `None` for its stores. If it is ever set, treat it as
+         * a receive index too: revealing too many addresses is safe, too few is not.
+         */unidentifiedIndex: UInt32?) {
+        self.storageSuffix = storageSuffix
+        self.receiveIndex = receiveIndex
+        self.changeIndex = changeIndex
+        self.unidentifiedIndex = unidentifiedIndex
+    }
+}
+
+#if compiler(>=6)
+extension LdkOnchainRevealIndex: Sendable {}
+#endif
+
+
+extension LdkOnchainRevealIndex: Equatable, Hashable {
+    public static func ==(lhs: LdkOnchainRevealIndex, rhs: LdkOnchainRevealIndex) -> Bool {
+        if lhs.storageSuffix != rhs.storageSuffix {
+            return false
+        }
+        if lhs.receiveIndex != rhs.receiveIndex {
+            return false
+        }
+        if lhs.changeIndex != rhs.changeIndex {
+            return false
+        }
+        if lhs.unidentifiedIndex != rhs.unidentifiedIndex {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(storageSuffix)
+        hasher.combine(receiveIndex)
+        hasher.combine(changeIndex)
+        hasher.combine(unidentifiedIndex)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLdkOnchainRevealIndex: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LdkOnchainRevealIndex {
+        return
+            try LdkOnchainRevealIndex(
+                storageSuffix: FfiConverterString.read(from: &buf),
+                receiveIndex: FfiConverterOptionUInt32.read(from: &buf),
+                changeIndex: FfiConverterOptionUInt32.read(from: &buf),
+                unidentifiedIndex: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LdkOnchainRevealIndex, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.storageSuffix, into: &buf)
+        FfiConverterOptionUInt32.write(value.receiveIndex, into: &buf)
+        FfiConverterOptionUInt32.write(value.changeIndex, into: &buf)
+        FfiConverterOptionUInt32.write(value.unidentifiedIndex, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLdkOnchainRevealIndex_lift(_ buf: RustBuffer) throws -> LdkOnchainRevealIndex {
+    return try FfiConverterTypeLdkOnchainRevealIndex.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLdkOnchainRevealIndex_lower(_ value: LdkOnchainRevealIndex) -> RustBuffer {
+    return FfiConverterTypeLdkOnchainRevealIndex.lower(value)
+}
+
+
 public struct ListKeyVersionsResponse {
     public var keyVersions: [KeyVersion]
 
@@ -3970,6 +4091,30 @@ extension VssMergeHandlerError: Foundation.LocalizedError {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
+    typealias SwiftType = UInt32?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt32.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt32.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
     typealias SwiftType = String?
 
@@ -4186,6 +4331,31 @@ fileprivate struct FfiConverterOptionTypeVssSlot: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
+    typealias SwiftType = [String]
+
+    public static func write(_ value: [String], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterString.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [String]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeBackupReadObservation: FfiConverterRustBuffer {
     typealias SwiftType = [BackupReadObservation]
 
@@ -4278,6 +4448,31 @@ fileprivate struct FfiConverterSequenceTypeKeyVersion: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeKeyVersion.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLdkOnchainRevealIndex: FfiConverterRustBuffer {
+    typealias SwiftType = [LdkOnchainRevealIndex]
+
+    public static func write(_ value: [LdkOnchainRevealIndex], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLdkOnchainRevealIndex.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LdkOnchainRevealIndex] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LdkOnchainRevealIndex]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLdkOnchainRevealIndex.read(from: &buf))
         }
         return seq
     }
@@ -4617,6 +4812,33 @@ public func vssLdkListKeys(namespace: LdkNamespace)async throws  -> [KeyVersion]
             completeFunc: ffi_vss_rust_client_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_vss_rust_client_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterSequenceTypeKeyVersion.lift,
+            errorHandler: FfiConverterTypeVssError_lift
+        )
+}
+/**
+ * Reads the highest address indexes ldk-node revealed for the given on-chain accounts, from
+ * the wallet data ldk-node keeps in VSS. It needs no running node and writes nothing.
+ *
+ * `storage_suffixes` names the accounts as ldk-node does: `legacy`, `nested_segwit`,
+ * `native_segwit` or `taproot` for account 0, and `<type>_<n>` for account `n` from 1.
+ *
+ * `Ok` holds one record per account that has a stored index. An account that is absent has
+ * none: ldk-node revealed no address for it. `Ok` is empty when ldk-node never wrote to this
+ * store. Every failure to read is an `Err` and never looks like an absent account: no
+ * connection, a rejected login, a server error, a value that cannot be decrypted or decoded,
+ * an unknown schema or serialization version, an unknown suffix or an empty list.
+ */
+public func vssLdkOnchainRevealIndexes(storageSuffixes: [String])async throws  -> [LdkOnchainRevealIndex]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_vss_rust_client_ffi_fn_func_vss_ldk_onchain_reveal_indexes(FfiConverterSequenceString.lower(storageSuffixes)
+                )
+            },
+            pollFunc: ffi_vss_rust_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_vss_rust_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_vss_rust_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeLdkOnchainRevealIndex.lift,
             errorHandler: FfiConverterTypeVssError_lift
         )
 }
@@ -5051,6 +5273,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_list_keys() != 49379) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_onchain_reveal_indexes() != 6245) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_store() != 54548) {

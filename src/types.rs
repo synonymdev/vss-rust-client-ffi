@@ -109,3 +109,21 @@ impl LdkNamespace {
         }
     }
 }
+
+/// The highest address indexes ldk-node revealed for one on-chain account, read from its wallet
+/// data in VSS. An index is the last one revealed, counted from 0: `None` means the keychain
+/// revealed no address, `Some(0)` that it revealed the first one.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LdkOnchainRevealIndex {
+    /// The account, as ldk-node names its storage: `legacy`, `nested_segwit`, `native_segwit`
+    /// or `taproot` for account 0, and `<type>_<n>` for account `n`.
+    pub storage_suffix: String,
+    /// Receive keychain (`m/purpose'/coin'/account'/0/index`).
+    pub receive_index: Option<u32>,
+    /// Change keychain (`m/purpose'/coin'/account'/1/index`).
+    pub change_index: Option<u32>,
+    /// The highest index stored for a keychain that is neither of the two above. ldk-node
+    /// writes no such entry, so this is `None` for its stores. If it is ever set, treat it as
+    /// a receive index too: revealing too many addresses is safe, too few is not.
+    pub unidentified_index: Option<u32>,
+}

@@ -6,6 +6,7 @@ mod errors;
 mod ffi_tests;
 mod implementation;
 mod ldk_client;
+mod ldk_onchain;
 mod lnurl_auth;
 mod merge;
 mod migration_status;
@@ -661,5 +662,26 @@ pub async fn vss_ldk_list_all_keys() -> Result<Vec<KeyVersion>, VssError> {
     execute_async!(async move {
         let client = try_get_ldk_client()?;
         client.list_all_keys().await
+    })
+}
+
+/// Reads the highest address indexes ldk-node revealed for the given on-chain accounts, from
+/// the wallet data ldk-node keeps in VSS. It needs no running node and writes nothing.
+///
+/// `storage_suffixes` names the accounts as ldk-node does: `legacy`, `nested_segwit`,
+/// `native_segwit` or `taproot` for account 0, and `<type>_<n>` for account `n` from 1.
+///
+/// `Ok` holds one record per account that has a stored index. An account that is absent has
+/// none: ldk-node revealed no address for it. `Ok` is empty when ldk-node never wrote to this
+/// store. Every failure to read is an `Err` and never looks like an absent account: no
+/// connection, a rejected login, a server error, a value that cannot be decrypted or decoded,
+/// an unknown schema or serialization version, an unknown suffix or an empty list.
+#[uniffi::export]
+pub async fn vss_ldk_onchain_reveal_indexes(
+    storage_suffixes: Vec<String>,
+) -> Result<Vec<LdkOnchainRevealIndex>, VssError> {
+    execute_async!(async move {
+        let client = try_get_ldk_client()?;
+        client.onchain_reveal_indexes(storage_suffixes).await
     })
 }
