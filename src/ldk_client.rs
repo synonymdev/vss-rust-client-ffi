@@ -4,7 +4,7 @@ use crate::implementation::{
     convert_error, derive_data_encryption_and_obfuscation_keys, RandEntropySource,
     VSS_HARDENED_CHILD_INDEX,
 };
-use crate::ldk_onchain::LdkStoreKeys;
+use crate::ldk_onchain::{AccountToRead, LdkStoreKeys};
 use crate::lnurl_auth::{ldk_lnurl_auth_xprv, lnurl_auth_header_provider};
 use bitcoin::bip32::{ChildNumber, Xpriv};
 use bitcoin::secp256k1::Secp256k1;
@@ -23,6 +23,7 @@ use vss_client_ng::util::retry::{
     MaxAttemptsRetryPolicy, MaxTotalDelayRetryPolicy, RetryPolicy,
 };
 use vss_client_ng::util::storable_builder::StorableBuilder;
+use zeroize::Zeroize;
 
 type LdkRetryPolicy = FilteredRetryPolicy<
     JitteredRetryPolicy<
@@ -60,30 +61,39 @@ pub struct LdkVssClient {
 }
 
 /// Derives what ldk-node derives from the wallet seed for its VSS store: from the key at
-/// `m/877'`, the data encryption key and the key obfuscator. No wallet key is kept.
+/// `m/877'`, the data encryption key and the key obfuscator.
+///
+/// The master key, the `m/877'` key, the VSS seed and this function's copy of the obfuscation
+/// key are overwritten before it returns. That is best effort: these are `Copy` types, and the
+/// copies the compiler and the libraries make on the way (inside the derivation, the key
+/// derivation helper and the obfuscator) are not reached.
 pub(crate) fn ldk_store_keys(seed: &[u8; 64]) -> Result<LdkStoreKeys, VssError> {
     let secp = Secp256k1::new();
-    let ldk_master_xprv =
+    let mut ldk_master_xprv =
         Xpriv::new_master(Network::Bitcoin, seed).map_err(|e| VssError::ConnectionError {
             error_details: format!("Failed to create LDK master key: {}", e),
         })?;
-    let ldk_vss_xprv = ldk_master_xprv
-        .derive_priv(
-            &secp,
-            &[ChildNumber::Hardened {
-                index: VSS_HARDENED_CHILD_INDEX,
-            }],
-        )
-        .map_err(|e| VssError::ConnectionError {
-            error_details: format!("Failed to derive LDK VSS key: {}", e),
-        })?;
-    let vss_seed: [u8; 32] = ldk_vss_xprv.private_key.secret_bytes();
+    let derived = ldk_master_xprv.derive_priv(
+        &secp,
+        &[ChildNumber::Hardened {
+            index: VSS_HARDENED_CHILD_INDEX,
+        }],
+    );
+    ldk_master_xprv.private_key.non_secure_erase();
+    let mut ldk_vss_xprv = derived.map_err(|e| VssError::ConnectionError {
+        error_details: format!("Failed to derive LDK VSS key: {}", e),
+    })?;
+    let mut vss_seed: [u8; 32] = ldk_vss_xprv.private_key.secret_bytes();
+    ldk_vss_xprv.private_key.non_secure_erase();
 
-    let (data_encryption_key, obfuscation_master_key) =
+    let (data_encryption_key, mut obfuscation_master_key) =
         derive_data_encryption_and_obfuscation_keys(&vss_seed);
+    vss_seed.zeroize();
+    let key_obfuscator = KeyObfuscator::new(obfuscation_master_key);
+    obfuscation_master_key.zeroize();
     Ok(LdkStoreKeys {
         data_encryption_key,
-        key_obfuscator: KeyObfuscator::new(obfuscation_master_key),
+        key_obfuscator,
     })
 }
 
@@ -139,21 +149,28 @@ impl LdkVssClient {
         })
     }
 
-    /// The highest address indexes ldk-node revealed, per on-chain account. Reads only.
-    /// `seed` must be the seed this client was made with; it is used to tell the receive
-    /// keychain from the change keychain and is not kept.
-    pub async fn onchain_reveal_indexes(
+    /// Checks that `seed` is the seed this client was made with, and derives from it what
+    /// `onchain_reveal_indexes` needs to tell the receive keychain from the change keychain.
+    /// It makes no request, so the caller can drop the seed before reading.
+    pub(crate) fn onchain_accounts(
         &self,
         storage_suffixes: Vec<String>,
         seed: &[u8; 64],
-    ) -> Result<Vec<LdkOnchainRevealIndex>, VssError> {
+    ) -> Result<Vec<AccountToRead>, VssError> {
         if !crate::ldk_onchain::seed_matches(&self.store_keys, seed)? {
             return Err(VssError::InvalidData {
                 error_details: "the mnemonic is not the one the LDK client was created with"
                     .to_string(),
             });
         }
-        let accounts = crate::ldk_onchain::accounts_to_read(seed, storage_suffixes)?;
+        crate::ldk_onchain::accounts_to_read(seed, storage_suffixes)
+    }
+
+    /// The highest address indexes ldk-node revealed, per on-chain account. Reads only.
+    pub(crate) async fn onchain_reveal_indexes(
+        &self,
+        accounts: Vec<AccountToRead>,
+    ) -> Result<Vec<LdkOnchainRevealIndex>, VssError> {
         crate::ldk_onchain::read_reveal_indexes(
             &self.inner,
             &self.store_id,

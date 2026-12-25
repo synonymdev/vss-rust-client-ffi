@@ -252,9 +252,15 @@ fn reply(state: &Mutex<State>, path: String, body: Vec<u8>) -> Option<(u16, Vec<
         })
     } else if path.ends_with("/listKeyVersions") {
         let request = ListKeyVersionsRequest::decode(body.as_slice()).unwrap();
+        // A token is either one of this mock's empty pages or, as on the VSS server, the last
+        // key of the page before.
+        let after_key = request
+            .page_token
+            .clone()
+            .filter(|token| !token.starts_with("page"));
         let page: usize = match &request.page_token {
-            None => 0,
-            Some(token) => token.trim_start_matches("page").parse().unwrap(),
+            Some(token) if after_key.is_none() => token[4..].parse().unwrap(),
+            _ => 0,
         };
         let first_page_version = request.page_token.is_none().then_some(0);
         let empty_page = |next: Option<String>| ListKeyVersionsResponse {
@@ -277,19 +283,24 @@ fn reply(state: &Mutex<State>, path: String, body: Vec<u8>) -> Option<(u16, Vec<
             _ => {}
         }
         let prefix = request.key_prefix.unwrap_or_default();
-        let key_versions = state
+        let key_versions: Vec<KeyValue> = state
             .kvs
             .keys()
             .filter(|(store, key)| *store == request.store_id && key.starts_with(&prefix))
+            .filter(|(_, key)| after_key.as_ref().is_none_or(|after| key > after))
             .map(|(_, key)| KeyValue {
                 key: key.clone(),
                 version: 1,
                 value: vec![],
             })
             .collect();
+        // The server's token is the last key of a page that has keys, and empty otherwise.
+        let next_page_token = key_versions
+            .last()
+            .map_or(String::new(), |kv| kv.key.clone());
         let response = ListKeyVersionsResponse {
             key_versions,
-            next_page_token: Some(String::new()),
+            next_page_token: Some(next_page_token),
             global_version: match state.listing {
                 Listing::NoStoreVersion => None,
                 _ => first_page_version,

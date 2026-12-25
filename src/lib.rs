@@ -672,8 +672,11 @@ pub async fn vss_ldk_list_all_keys() -> Result<Vec<KeyVersion>, VssError> {
 /// `native_segwit` or `taproot` for account 0, and `<type>_<n>` for account `n` from 1.
 ///
 /// `mnemonic` and `passphrase` must be the ones the LDK client was created with. They tell the
-/// receive keychain from the change keychain. The seed and the keys derived from it are erased
-/// before the call returns, and the client keeps none of them.
+/// receive keychain from the change keychain. This call's copies of the mnemonic, the
+/// passphrase, the seed and the wallet keys derived from it are overwritten before the first
+/// request is sent, as far as the types allow, and this call adds no key to the client. The
+/// client still holds what it has held since it was created: the store's data encryption key
+/// and key obfuscator, and the LNURL-auth key.
 ///
 /// `Ok` holds one record per account that has a stored index. An account that is absent has
 /// none: ldk-node revealed no address for it. `Ok` is empty when ldk-node never wrote to this
@@ -700,12 +703,18 @@ pub async fn vss_ldk_onchain_reveal_indexes(
     let passphrase = Zeroizing::new(passphrase.unwrap_or_default());
     execute_async!(async move {
         let client = try_get_ldk_client()?;
-        // The parse error can quote a word of the phrase, so it is dropped.
-        let mut parsed = Mnemonic::from_str(&mnemonic).map_err(|_| VssError::InvalidData {
-            error_details: "invalid mnemonic".to_string(),
-        })?;
-        let seed = Zeroizing::new(parsed.to_seed(passphrase.as_str()));
-        parsed.zeroize();
-        client.onchain_reveal_indexes(storage_suffixes, &seed).await
+        // Everything that needs the secrets happens here, before any request, and they are
+        // dropped (and so overwritten) at the end of this block.
+        let accounts = {
+            let (mnemonic, passphrase) = (mnemonic, passphrase);
+            // The parse error can quote a word of the phrase, so it is dropped.
+            let mut parsed = Mnemonic::from_str(&mnemonic).map_err(|_| VssError::InvalidData {
+                error_details: "invalid mnemonic".to_string(),
+            })?;
+            let seed = Zeroizing::new(parsed.to_seed(passphrase.as_str()));
+            parsed.zeroize();
+            client.onchain_accounts(storage_suffixes, &seed)?
+        };
+        client.onchain_reveal_indexes(accounts).await
     })
 }

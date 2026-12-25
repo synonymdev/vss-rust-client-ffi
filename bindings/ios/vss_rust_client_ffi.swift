@@ -4823,8 +4823,11 @@ public func vssLdkListKeys(namespace: LdkNamespace)async throws  -> [KeyVersion]
  * `native_segwit` or `taproot` for account 0, and `<type>_<n>` for account `n` from 1.
  *
  * `mnemonic` and `passphrase` must be the ones the LDK client was created with. They tell the
- * receive keychain from the change keychain. The seed and the keys derived from it are erased
- * before the call returns, and the client keeps none of them.
+ * receive keychain from the change keychain. This call's copies of the mnemonic, the
+ * passphrase, the seed and the wallet keys derived from it are overwritten before the first
+ * request is sent, as far as the types allow, and this call adds no key to the client. The
+ * client still holds what it has held since it was created: the store's data encryption key
+ * and key obfuscator, and the LNURL-auth key.
  *
  * `Ok` holds one record per account that has a stored index. An account that is absent has
  * none: ldk-node revealed no address for it. `Ok` is empty when ldk-node never wrote to this
@@ -5287,7 +5290,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_list_keys() != 49379) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_onchain_reveal_indexes() != 37355) {
+    if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_onchain_reveal_indexes() != 39776) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_store() != 54548) {

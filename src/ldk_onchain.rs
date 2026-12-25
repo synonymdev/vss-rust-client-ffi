@@ -12,8 +12,9 @@
 //!
 //! The stored map is keyed by BDK descriptor id, which is the SHA-256 of the script at index 0
 //! of the keychain. This module derives those scripts from the wallet seed to tell the receive
-//! entry from the change entry. The seed is given for the call and no private key is kept: the
-//! ids are hashes of public scripts, and they are all that outlives the derivation.
+//! entry from the change entry. The seed is given for the call. The ids are hashes of public
+//! scripts and are all that the read itself uses; the private keys derived for them are
+//! overwritten first, as far as their `Copy` types allow.
 
 use crate::errors::VssError;
 use crate::implementation::{convert_error, RandEntropySource};
@@ -142,8 +143,9 @@ pub(crate) struct AccountToRead {
     ids: [KeychainIds; 2],
 }
 
-/// Checks the suffixes and derives each account's descriptor ids from the seed. The private
-/// keys derived on the way are erased before this returns.
+/// Checks the suffixes and derives each account's descriptor ids from the seed. The master key
+/// and each derived key are overwritten before this returns; copies made inside the derivation
+/// are not reached.
 pub(crate) fn accounts_to_read(
     seed: &[u8; 64],
     storage_suffixes: Vec<String>,
