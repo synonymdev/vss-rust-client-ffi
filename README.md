@@ -399,7 +399,9 @@ let allKeys = try await vssLdkListAllKeys()
 // The address indexes ldk-node revealed, per on-chain account (read only, no node needed).
 // An account missing from the result revealed no address; a failed read throws.
 let revealed = try await vssLdkOnchainRevealIndexes(
-    storageSuffixes: ["legacy", "nested_segwit", "native_segwit", "taproot", "native_segwit_1"]
+    storageSuffixes: ["legacy", "nested_segwit", "native_segwit", "taproot", "native_segwit_1"],
+    mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    passphrase: nil
 )
 for account in revealed {
     print(account.storageSuffix, account.receiveIndex as Any, account.changeIndex as Any)
@@ -488,7 +490,9 @@ val allKeys = vssLdkListAllKeys()
 // The address indexes ldk-node revealed, per on-chain account (read only, no node needed).
 // An account missing from the result revealed no address; a failed read throws.
 val revealed = vssLdkOnchainRevealIndexes(
-    storageSuffixes = listOf("legacy", "nested_segwit", "native_segwit", "taproot", "native_segwit_1")
+    storageSuffixes = listOf("legacy", "nested_segwit", "native_segwit", "taproot", "native_segwit_1"),
+    mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    passphrase = null
 )
 revealed.forEach { println("${it.storageSuffix} ${it.receiveIndex} ${it.changeIndex}") }
 
@@ -574,14 +578,17 @@ List keys in a namespace using the dedicated LDK client.
 #### `vssLdkListAllKeys() -> [KeyVersion]`
 List all keys across all singleton LDK namespaces using the dedicated LDK client.
 
-#### `vssLdkOnchainRevealIndexes(storageSuffixes: [String]) -> [LdkOnchainRevealIndex]`
+#### `vssLdkOnchainRevealIndexes(storageSuffixes: [String], mnemonic: String, passphrase: String? = null) -> [LdkOnchainRevealIndex]`
 Read the highest address indexes ldk-node revealed for the given on-chain accounts, from the BDK wallet data ldk-node keeps in VSS. No node has to run. The call only gets objects and lists keys: it writes and deletes nothing, and it does not create ldk-node's schema version key.
 
 - `storageSuffixes` names the accounts the way ldk-node names their storage: `legacy`, `nested_segwit`, `native_segwit` or `taproot` for account 0, and `<type>_<n>` (for example `native_segwit_1`) for account `n` from 1. An unknown suffix or an empty list is an error.
+- `mnemonic` and `passphrase` must be the ones the LDK client was created with; another mnemonic is an error. They are used to tell the receive keychain from the change keychain. The seed and the keys derived from it are erased before the call returns, and the client keeps no wallet key.
 - The result holds one record per account that has a stored index. An account that is missing from the result has none: ldk-node revealed no address for it. The result is empty when ldk-node never wrote to the store.
-- Any failure to read throws, and never looks like a missing account: no connection, a rejected login, a server error, a value that cannot be decrypted or decoded, an unknown schema version or serialization version.
+- **An empty result does not prove that the wallet is new.** A wrong store ID, or a client created with another wallet's mnemonic, addresses a store that holds nothing for this wallet and gives the same empty result. The caller must know from elsewhere that it asks the store this wallet's ldk-node used.
+- Any failure to read throws, and never looks like a missing account: no connection, a rejected login, a server error, a key listing that is not complete, a value that cannot be decrypted or decoded, an unknown schema version or serialization version, an index above 2^31-1.
+- A store without a schema version key counts as never used only on a complete key listing: a first page that carries the store version, as the VSS server always sends it, followed to a page that carries the end mark. A reply with an empty body or without those fields is an error.
 - Both store layouts of ldk-node are read: schema V1 (obfuscated namespaces, the stored key as associated data) and schema V0 (clear namespaces, no associated data). For native segwit account 0 the call falls back to the key with an empty namespace, where ldk-node before v0.7.0-rc.20 kept its only wallet.
-- The receive entry and the change entry are told apart by deriving the account's keys from the seed, for mainnet and for the test networks.
+- The receive entry and the change entry are told apart by deriving the account's first receive and change scripts from the seed, for mainnet and for the test networks.
 
 The format was checked against ldk-node v0.7.0-rc.94. The test vectors in `src/ldk_onchain/vectors.json` were written by that version's own store, wallet and serializer code; see [Test vectors from ldk-node](#test-vectors-from-ldk-node).
 
