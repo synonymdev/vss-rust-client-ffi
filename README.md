@@ -397,14 +397,22 @@ let keys = try await vssLdkListKeys(namespace: .monitors)
 let allKeys = try await vssLdkListAllKeys()
 
 // The address indexes ldk-node revealed, per on-chain account (read only, no node needed).
-// An account missing from the result revealed no address; a failed read throws.
+// One record per account asked for; a failed request throws.
 let revealed = try await vssLdkOnchainRevealIndexes(
     storageSuffixes: ["legacy", "nested_segwit", "native_segwit", "taproot", "native_segwit_1"],
     mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
     passphrase: nil
 )
 for account in revealed {
-    print(account.storageSuffix, account.receiveIndex as Any, account.changeIndex as Any)
+    switch account.state {
+    case let .read(receiveIndex, changeIndex, _):
+        print(account.storageSuffix, receiveIndex as Any, changeIndex as Any)
+    case .absent:
+        print(account.storageSuffix, "no address revealed")
+    case let .unreadable(reason):
+        // Will not get better: do not wait for it. How far ldk-node went is unknown.
+        print(account.storageSuffix, "cannot be read:", reason)
+    }
 }
 
 // Clean shutdown
@@ -488,13 +496,20 @@ val keys = vssLdkListKeys(namespace = LdkNamespace.Monitors)
 val allKeys = vssLdkListAllKeys()
 
 // The address indexes ldk-node revealed, per on-chain account (read only, no node needed).
-// An account missing from the result revealed no address; a failed read throws.
+// One record per account asked for; a failed request throws.
 val revealed = vssLdkOnchainRevealIndexes(
     storageSuffixes = listOf("legacy", "nested_segwit", "native_segwit", "taproot", "native_segwit_1"),
     mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
     passphrase = null
 )
-revealed.forEach { println("${it.storageSuffix} ${it.receiveIndex} ${it.changeIndex}") }
+revealed.forEach {
+    when (val state = it.state) {
+        is LdkOnchainIndexState.Read -> println("${it.storageSuffix} ${state.receiveIndex} ${state.changeIndex}")
+        is LdkOnchainIndexState.Absent -> println("${it.storageSuffix} no address revealed")
+        // Will not get better: do not wait for it. How far ldk-node went is unknown.
+        is LdkOnchainIndexState.Unreadable -> println("${it.storageSuffix} cannot be read: ${state.reason}")
+    }
+}
 
 // Clean shutdown
 vssShutdownLdkClient()
@@ -584,9 +599,13 @@ Read the highest address indexes ldk-node revealed for the given on-chain accoun
 - `storageSuffixes` names the accounts the way ldk-node names their storage: `legacy`, `nested_segwit`, `native_segwit` or `taproot` for account 0, and `<type>_<n>` (for example `native_segwit_1`) for account `n` from 1. An unknown suffix or an empty list is an error.
 - **Always include `native_segwit` in `storageSuffixes`.** Before v0.7.0-rc.20 ldk-node kept its only wallet, a native segwit one, under a key with an empty namespace, and that older data is read only when `native_segwit` is asked for. Leave it out and a wallet created by such a version gets a falsely empty answer.
 - `mnemonic` and `passphrase` must be the ones the LDK client was created with; another mnemonic is an error. They are used to tell the receive keychain from the change keychain. The call's copies of them, of the seed and of the wallet keys derived from it are overwritten before the first request is sent, as far as the types allow (best effort: the libraries make copies that are not reached). The call adds no key to the client, which still holds what it has held since it was created: the store's data encryption key and key obfuscator, and the LNURL-auth key.
-- The result holds one record per account that has a stored index. An account that is missing from the result has none: ldk-node revealed no address for it. The result is empty when ldk-node never wrote to the store.
-- **An empty result does not prove that the wallet is new.** A wrong store ID, or a client created with another wallet's mnemonic, addresses a store that holds nothing for this wallet and gives the same empty result. The caller must know from elsewhere that it asks the store this wallet's ldk-node used.
-- Any failure to read throws, and never looks like a missing account: no connection, a rejected login, a server error, a key listing that is not complete, a value that cannot be decrypted or decoded, an unknown schema version or serialization version, an index above 2^31-1.
+- The result holds one record for every account asked for, in the order asked (a repeated suffix once). Its `state` says what the store holds for the account:
+  - `read`: the stored indexes.
+  - `absent`: the server holds no value for the account, so ldk-node revealed no address for it. Every account is `absent` when ldk-node never wrote to the store.
+  - `unreadable`: the server holds a value for the account that cannot be decrypted or decoded, has an unknown serialization version, or holds an index above 2^31-1. Asking again gives the same, so do not wait for it; how far ldk-node went for the account is not known. The other accounts are still answered. When the store's schema version cannot be read or is unknown, no value can be located and every account is `unreadable`.
+- An unreadable value is never reported as `absent`, and an account never gets another account's index: native segwit account 0 falls back to the empty-namespace key only when the server says its own key does not exist.
+- **All accounts `absent` does not prove that the wallet is new.** A wrong store ID, or a client created with another wallet's mnemonic, addresses a store that holds nothing for this wallet and gives the same answer. The caller must know from elsewhere that it asks the store this wallet's ldk-node used.
+- The call throws only for what another try or another call can change, and then gives no account: no connection, a rejected login, a server error, a get answered without a value, a key listing that is not complete, a mnemonic that is not the client's, an unknown suffix, an empty list. Tell these from `unreadable` by the result's type, never by an error text.
 - A store without a schema version key counts as never used only on a complete key listing: a first page that carries the store version, as the VSS server always sends it, followed to a page that carries the end mark. A reply with an empty body or without those fields is an error.
 - Both store layouts of ldk-node are read: schema V1 (obfuscated namespaces, the stored key as associated data) and schema V0 (clear namespaces, no associated data). For native segwit account 0 the call falls back to the key with an empty namespace, where ldk-node before v0.7.0-rc.20 kept its only wallet.
 - The receive entry and the change entry are told apart by deriving the account's first receive and change scripts from the seed, for mainnet and for the test networks.
@@ -616,9 +635,16 @@ The format was checked against ldk-node v0.7.0-rc.94. The test vectors in `src/l
 
 #### `LdkOnchainRevealIndex`
 - `storageSuffix: String` - The account, as passed in
-- `receiveIndex: UInt32?` - Last revealed index of the receive keychain (`m/purpose'/coin'/account'/0/index`), counted from 0. `nil` when no receive address was revealed
-- `changeIndex: UInt32?` - The same for the change keychain (`.../1/index`)
-- `unidentifiedIndex: UInt32?` - Highest index stored for a keychain that is neither of the two. ldk-node writes no such entry, so expect `nil`. If it is set, treat it as a receive index as well: revealing too many addresses is safe, too few is not
+- `state: LdkOnchainIndexState` - What the store holds for it
+
+#### `LdkOnchainIndexState`
+- `read(receiveIndex, changeIndex, unidentifiedIndex)` - The stored value was read
+  - `receiveIndex: UInt32?` - Last revealed index of the receive keychain (`m/purpose'/coin'/account'/0/index`), counted from 0. `nil` when no receive address was revealed
+  - `changeIndex: UInt32?` - The same for the change keychain (`.../1/index`)
+  - `unidentifiedIndex: UInt32?` - Highest index stored for a keychain that is neither of the two. ldk-node writes no such entry, so expect `nil`. If it is set, treat it as a receive index as well: revealing too many addresses is safe, too few is not
+- `absent` - The server holds no value for the account: no address was revealed
+- `unreadable(reason)` - The stored value, or the store's schema version, cannot be read and never will
+  - `reason: String` - For logs only; the wording may change, so do not match on it. It holds no key, seed or index
 
 #### `VssError`
 Error enum with detailed error information for different failure scenarios.

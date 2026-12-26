@@ -358,23 +358,27 @@ fn index(value: &Value) -> Option<u32> {
 }
 
 /// What ldk-node reported for the store's accounts, in the order of `suffixes`. An account
-/// that revealed nothing has no stored index and so no record.
+/// that revealed nothing, or that the store never had, has no stored index and is absent.
 fn expected(store: &Value, suffixes: &[&str]) -> Vec<LdkOnchainRevealIndex> {
     let accounts = store["accounts"].as_array().unwrap();
     suffixes
         .iter()
-        .filter_map(|suffix| {
-            let account = accounts
+        .map(|suffix| {
+            let indexes = accounts
                 .iter()
-                .find(|account| account["storage_suffix"] == *suffix)?;
-            let receive_index = index(&account["receive_index"]);
-            let change_index = index(&account["change_index"]);
-            (receive_index.is_some() || change_index.is_some()).then(|| LdkOnchainRevealIndex {
-                storage_suffix: suffix.to_string(),
-                receive_index,
-                change_index,
-                unidentified_index: None,
-            })
+                .find(|account| account["storage_suffix"] == *suffix)
+                .map(|account| {
+                    (
+                        index(&account["receive_index"]),
+                        index(&account["change_index"]),
+                    )
+                });
+            match indexes {
+                Some((receive, change)) if receive.is_some() || change.is_some() => {
+                    record(suffix, receive, change)
+                }
+                _ => absent(suffix),
+            }
         })
         .collect()
 }
@@ -396,10 +400,69 @@ fn suffixes_for(store: &Value) -> Vec<String> {
 fn record(suffix: &str, receive: Option<u32>, change: Option<u32>) -> LdkOnchainRevealIndex {
     LdkOnchainRevealIndex {
         storage_suffix: suffix.to_string(),
-        receive_index: receive,
-        change_index: change,
-        unidentified_index: None,
+        state: LdkOnchainIndexState::Read {
+            receive_index: receive,
+            change_index: change,
+            unidentified_index: None,
+        },
     }
+}
+
+fn absent(suffix: &str) -> LdkOnchainRevealIndex {
+    LdkOnchainRevealIndex {
+        storage_suffix: suffix.to_string(),
+        state: LdkOnchainIndexState::Absent,
+    }
+}
+
+fn all_absent(suffixes: &[&str]) -> Vec<LdkOnchainRevealIndex> {
+    suffixes.iter().map(|suffix| absent(suffix)).collect()
+}
+
+fn is_read(record: &LdkOnchainRevealIndex) -> bool {
+    matches!(record.state, LdkOnchainIndexState::Read { .. })
+}
+
+fn read_count(records: &[LdkOnchainRevealIndex]) -> usize {
+    records.iter().filter(|record| is_read(record)).count()
+}
+
+/// The record must be for `suffix` and unreadable, with a reason that contains `text`.
+#[track_caller]
+fn assert_unreadable(record: &LdkOnchainRevealIndex, suffix: &str, text: &str) {
+    assert_eq!(record.storage_suffix, suffix);
+    match &record.state {
+        LdkOnchainIndexState::Unreadable { reason } => {
+            assert!(reason.contains(text), "{}", reason)
+        }
+        other => panic!(
+            "{}: expected unreadable ({}), got {:?}",
+            suffix, text, other
+        ),
+    }
+}
+
+/// The call succeeds with one unreadable record per suffix, in order.
+#[track_caller]
+fn assert_all_unreadable(
+    result: Result<Vec<LdkOnchainRevealIndex>, VssError>,
+    suffixes: &[&str],
+    text: &str,
+) {
+    let records = result.unwrap();
+    assert_eq!(records.len(), suffixes.len());
+    for (record, suffix) in records.iter().zip(suffixes) {
+        assert_unreadable(record, suffix, text);
+    }
+}
+
+/// The storage key of a V0 value: the namespaces in clear.
+fn v0_key(keys: &LdkStoreKeys, secondary_namespace: &str, key: &str) -> String {
+    format!(
+        "bdk_wallet#{}#{}",
+        secondary_namespace,
+        keys.key_obfuscator.obfuscate(key)
+    )
 }
 
 #[test]
@@ -446,6 +509,9 @@ async fn every_store_gives_the_indexes_ldk_node_reported() {
             .await
             .unwrap_or_else(|e| panic!("{}: {}", store_id, e));
         assert_eq!(read, expected(&store, &suffixes), "{}", store_id);
+        // One record for every account asked for, in the order asked.
+        let answered: Vec<&str> = read.iter().map(|r| r.storage_suffix.as_str()).collect();
+        assert_eq!(answered, suffixes, "{}", store_id);
     }
 
     // Read only: nothing but gets and lists was sent, and the server holds what it held.
@@ -503,8 +569,14 @@ async fn the_named_cases_read_as_expected() {
             record("taproot", None, Some(0)),
         ]
     );
-    assert_eq!(read("v1_nothing_revealed", &ALL_TYPES).await, []);
-    assert_eq!(read("v1_no_wallet", &ALL_TYPES).await, []);
+    assert_eq!(
+        read("v1_nothing_revealed", &ALL_TYPES).await,
+        all_absent(&ALL_TYPES)
+    );
+    assert_eq!(
+        read("v1_no_wallet", &ALL_TYPES).await,
+        all_absent(&ALL_TYPES)
+    );
     assert_eq!(
         read("v0_both", &["legacy", "native_segwit", "native_segwit_7"]).await,
         [
@@ -519,9 +591,17 @@ async fn the_named_cases_read_as_expected() {
         let change = index(&store(legacy)["accounts"][0]["change_index"]);
         assert_eq!(
             read(legacy, &ALL_TYPES).await,
-            [record("native_segwit", Some(19), change)],
+            [
+                absent("legacy"),
+                absent("nested_segwit"),
+                record("native_segwit", Some(19), change),
+                absent("taproot"),
+            ],
         );
-        assert_eq!(read(legacy, &["native_segwit_1", "taproot"]).await, []);
+        assert_eq!(
+            read(legacy, &["native_segwit_1", "taproot"]).await,
+            all_absent(&["native_segwit_1", "taproot"])
+        );
     }
     // Both keys exist: the namespaced one is newer and wins.
     for upgraded in ["v1_legacy_upgraded", "v0_legacy_upgraded"] {
@@ -590,14 +670,14 @@ fn the_address_at_the_last_revealed_index_is_bitkit_cores_address_at_that_index(
 }
 
 #[tokio::test]
-async fn a_store_ldk_node_never_wrote_to_is_empty_and_not_an_error() {
+async fn a_store_ldk_node_never_wrote_to_has_no_account_and_is_not_an_error() {
     let server = Server::with_vectors().await;
     assert_eq!(
         server
             .read("never_used", &keys(""), &ALL_TYPES)
             .await
             .unwrap(),
-        []
+        all_absent(&ALL_TYPES)
     );
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
@@ -687,14 +767,14 @@ async fn another_seed_sees_no_wallet_data() {
             .read("v1_both", &keys("other"), &ALL_TYPES)
             .await
             .unwrap(),
-        []
+        all_absent(&ALL_TYPES)
     );
     assert_eq!(
         server
             .read("v0_both", &keys("other"), &ALL_TYPES)
             .await
             .unwrap(),
-        []
+        all_absent(&ALL_TYPES)
     );
 }
 
@@ -776,8 +856,11 @@ async fn ldk_node_keys_and_schema_version_are_what_the_reader_builds() {
     assert!(!has("v0_both", &key));
 }
 
+/// The schema version decides where every value is and how it decrypts. When it cannot be
+/// read, no account can be, and no later try changes that: every account is unreadable, none
+/// is absent, and the call does not fail.
 #[tokio::test]
-async fn an_unknown_or_unreadable_schema_version_is_an_error() {
+async fn an_unknown_or_unreadable_schema_version_makes_every_account_unreadable() {
     let store_keys = keys("");
     let key = schema_key(&store_keys);
     let valid = [vec![1, 0], vec![0, 0], vec![1, 2, 1, 0]];
@@ -790,9 +873,11 @@ async fn an_unknown_or_unreadable_schema_version_is_an_error() {
         );
         assert_eq!(
             server.read("fresh", &store_keys, &ALL_TYPES).await.unwrap(),
-            []
+            all_absent(&ALL_TYPES)
         );
     }
+    // Accounts with a value and accounts without one.
+    let asked = ["native_segwit", "taproot_9", "taproot", "legacy_3"];
     let invalid: [&[u8]; 7] = [
         &[2, 0],
         &[255, 0],
@@ -803,46 +888,67 @@ async fn an_unknown_or_unreadable_schema_version_is_an_error() {
         &[1, 2, 2, 0],
     ];
     for plaintext in invalid {
-        let server = Server::with_vectors().await;
-        server.put(
-            "v1_both",
-            &key,
-            encrypt(&store_keys, plaintext, key.as_bytes()),
-        );
-        let result = server.read("v1_both", &store_keys, &ALL_TYPES).await;
-        assert_invalid(result, "schema version");
+        // A version key added to a V0 store counts as much as one in a V1 store.
+        for store_id in ["v1_both", "v0_both"] {
+            let server = Server::with_vectors().await;
+            server.put(
+                store_id,
+                &key,
+                encrypt(&store_keys, plaintext, key.as_bytes()),
+            );
+            let result = server.read(store_id, &store_keys, &asked).await;
+            assert_all_unreadable(result, &asked, "schema version");
+            // Nothing else was asked of the server.
+            assert_eq!(server.requests().len(), 1);
+        }
     }
 
     // Encrypted for another key name, with another seed, or not an encrypted object at all.
     let server = Server::with_vectors().await;
     server.put("v1_both", &key, encrypt(&store_keys, &[1, 0], b"elsewhere"));
-    assert_invalid(
-        server.read("v1_both", &store_keys, &ALL_TYPES).await,
-        "decrypt",
+    assert_all_unreadable(
+        server.read("v1_both", &store_keys, &asked).await,
+        &asked,
+        "could not decrypt ldk-node's schema version",
     );
     server.put(
         "v1_both",
         &key,
         encrypt(&keys("other"), &[1, 0], key.as_bytes()),
     );
-    assert_invalid(
-        server.read("v1_both", &store_keys, &ALL_TYPES).await,
+    assert_all_unreadable(
+        server.read("v1_both", &store_keys, &asked).await,
+        &asked,
         "decrypt",
     );
     server.put("v1_both", &key, vec![0xff; 40]);
-    assert_invalid(
-        server.read("v1_both", &store_keys, &ALL_TYPES).await,
+    assert_all_unreadable(
+        server.read("v1_both", &store_keys, &asked).await,
+        &asked,
         "stored object",
     );
     server.put("v1_both", &key, vec![]);
-    assert_invalid(
-        server.read("v1_both", &store_keys, &ALL_TYPES).await,
+    assert_all_unreadable(
+        server.read("v1_both", &store_keys, &asked).await,
+        &asked,
         "decrypt",
     );
+
+    // A version key that cannot be fetched is a failure of the call, not an unreadable store.
+    for fault in [
+        Fault::ServerError,
+        Fault::AuthError,
+        Fault::Hangup,
+        Fault::NoValue,
+        Fault::NotAResponse,
+    ] {
+        server.fail(0, fault, false);
+        assert!(server.read("v1_both", &store_keys, &asked).await.is_err());
+    }
 }
 
 #[tokio::test]
-async fn a_stored_index_that_cannot_be_read_is_an_error() {
+async fn a_stored_index_that_cannot_be_read_is_unreadable_and_the_others_are_read() {
     let store_keys = keys("");
     let native = v1_key(&store_keys, "native_segwit", "indexer");
     let taproot = v1_key(&store_keys, "taproot", "indexer");
@@ -852,15 +958,19 @@ async fn a_stored_index_that_cannot_be_read_is_an_error() {
         async move {
             let suffixes = vec!["native_segwit".to_string(), "taproot".to_string()];
             let accounts = accounts_to_read(&store_keys.seed, suffixes).unwrap();
-            read_reveal_indexes(&client, "v1_both", &store_keys, accounts).await
+            read_reveal_indexes(&client, "v1_both", &store_keys, accounts)
+                .await
+                .unwrap()
         }
     };
 
-    // One flipped bit anywhere in the stored object, or a cut: an error, or (where the bit is
-    // in a field that decryption does not use) the unchanged answer. Never another answer.
+    // One flipped bit anywhere in the stored object, or a cut: unreadable, or (where the bit
+    // is in a field that decryption does not use) the unchanged answer. Never another answer,
+    // never absent, and taproot's answer is the same throughout.
     let server = Server::with_vectors().await;
     let original = server.get("v1_both", &native);
-    let untouched = read(&server).await.unwrap();
+    let untouched = read(&server).await;
+    assert_eq!(read_count(&untouched), 2);
     let mut refused = 0;
     let damaged = (0..original.len())
         .map(|position| {
@@ -871,16 +981,25 @@ async fn a_stored_index_that_cannot_be_read_is_an_error() {
         .chain((0..original.len()).map(|length| original[..length].to_vec()));
     for value in damaged {
         server.put("v1_both", &native, value);
-        match read(&server).await {
-            Ok(answer) => assert_eq!(answer, untouched),
-            Err(_) => refused += 1,
+        let answer = read(&server).await;
+        assert_eq!(answer.len(), 2);
+        assert_eq!(answer[1], untouched[1]);
+        if answer[0] != untouched[0] {
+            assert_unreadable(
+                &answer[0],
+                "native_segwit",
+                "ldk-node's on-chain wallet index",
+            );
+            refused += 1;
         }
     }
     assert!(refused > original.len());
 
     // A valid value of another account stored under this key.
     server.put("v1_both", &native, server.get("v1_both", &taproot));
-    assert_invalid(read(&server).await, "decrypt");
+    let answer = read(&server).await;
+    assert_unreadable(&answer[0], "native_segwit", "could not decrypt");
+    assert_eq!(answer[1], untouched[1]);
 
     // A value that decrypts and is not a change set of the known version.
     let plaintext = decrypt(&store_keys, &original, native.as_bytes());
@@ -895,17 +1014,244 @@ async fn a_stored_index_that_cannot_be_read_is_an_error() {
             &native,
             encrypt(&store_keys, broken, native.as_bytes()),
         );
-        assert_invalid(
-            read(&server).await,
-            "on-chain wallet index of native_segwit",
+        let answer = read(&server).await;
+        assert_unreadable(
+            &answer[0],
+            "native_segwit",
+            "could not read ldk-node's on-chain wallet index: ",
         );
+        assert_eq!(answer[1], untouched[1]);
     }
 
-    // The error of one account is not turned into an answer for the others.
+    // The other way round: the damage follows the key, not the position in the request.
     server.put("v1_both", &native, original);
-    assert_eq!(read(&server).await.unwrap().len(), 2);
+    assert_eq!(read(&server).await, untouched);
     server.put("v1_both", &taproot, vec![1, 2, 3]);
-    assert!(read(&server).await.is_err());
+    let answer = read(&server).await;
+    assert_eq!(answer[0], untouched[0]);
+    assert_unreadable(&answer[1], "taproot", "is not a stored object");
+}
+
+/// Every way a stored value can be unreadable, each next to a read account and an absent one,
+/// in a V1 and in a V0 store.
+#[tokio::test]
+async fn read_absent_and_unreadable_accounts_come_back_side_by_side() {
+    let store_keys = keys("");
+    for (store_id, v0) in [("v1_both", false), ("v0_both", true)] {
+        let key_of = |suffix: &str| {
+            if v0 {
+                v0_key(&store_keys, suffix, "indexer")
+            } else {
+                v1_key(&store_keys, suffix, "indexer")
+            }
+        };
+        let aad_of = |key: &str| {
+            if v0 {
+                Vec::new()
+            } else {
+                key.as_bytes().to_vec()
+            }
+        };
+        // Three accounts the store has, one it never had, in an order that is not the
+        // store's. `native_segwit_7` exists in both stores.
+        let asked = ["native_segwit_7", "taproot_9", "native_segwit", "legacy"];
+        let server = Server::with_vectors().await;
+        let untouched = server.read(store_id, &store_keys, &asked).await.unwrap();
+        assert_eq!(
+            untouched,
+            expected(&store(store_id), &asked),
+            "{}",
+            store_id
+        );
+        assert!(is_read(&untouched[0]) && is_read(&untouched[2]) && is_read(&untouched[3]));
+        assert_eq!(untouched[1], absent("taproot_9"));
+
+        let native = key_of("native_segwit");
+        let original = server.get(store_id, &native);
+        let plaintext = decrypt(&store_keys, &original, &aad_of(&native));
+        let entries = decode_indexer(&plaintext).unwrap();
+        assert!(!entries.is_empty());
+        // The stored index sits in the last four bytes of the last entry.
+        let mut out_of_range = plaintext.clone();
+        let end = out_of_range.len();
+        assert_eq!(
+            out_of_range[end - 4..],
+            entries.last().unwrap().1.to_be_bytes()
+        );
+        out_of_range[end - 4..].copy_from_slice(&(1u32 << 31).to_be_bytes());
+        let mut unknown_version = plaintext.clone();
+        unknown_version[0] = 2;
+
+        let damaged: [(Vec<u8>, &str); 6] = [
+            (vec![0xff; 40], "is not a stored object"),
+            (vec![], "could not decrypt"),
+            (
+                encrypt(&keys("other"), &plaintext, &aad_of(&native)),
+                "could not decrypt",
+            ),
+            (
+                encrypt(&store_keys, &unknown_version, &aad_of(&native)),
+                "unknown change set version",
+            ),
+            (
+                encrypt(
+                    &store_keys,
+                    &plaintext[..plaintext.len() - 1],
+                    &aad_of(&native),
+                ),
+                "could not read",
+            ),
+            (
+                encrypt(&store_keys, &out_of_range, &aad_of(&native)),
+                "index out of range",
+            ),
+        ];
+        for (value, text) in damaged {
+            server.put(store_id, &native, value);
+            let answer = server.read(store_id, &store_keys, &asked).await.unwrap();
+            assert_eq!(answer.len(), 4, "{} {}", store_id, text);
+            assert_eq!(answer[0], untouched[0], "{} {}", store_id, text);
+            assert_eq!(answer[1], untouched[1], "{} {}", store_id, text);
+            assert_unreadable(&answer[2], "native_segwit", text);
+            assert_eq!(answer[3], untouched[3], "{} {}", store_id, text);
+        }
+
+        // Two unreadable accounts, each for its own reason, and the rest as before.
+        server.put(store_id, &native, vec![0xff; 40]);
+        server.put(store_id, &key_of("legacy"), vec![]);
+        let answer = server.read(store_id, &store_keys, &asked).await.unwrap();
+        assert_eq!(answer[0], untouched[0]);
+        assert_eq!(answer[1], untouched[1]);
+        assert_unreadable(&answer[2], "native_segwit", "is not a stored object");
+        assert_unreadable(&answer[3], "legacy", "could not decrypt");
+
+        // Every account that has a value unreadable: still no error, and the account without
+        // a value is still absent, not unreadable.
+        server.put(store_id, &key_of("native_segwit_7"), vec![7]);
+        let sent_before = server.requests().len();
+        let answer = server.read(store_id, &store_keys, &asked).await.unwrap();
+        assert_eq!(read_count(&answer), 0);
+        assert_unreadable(
+            &answer[0],
+            "native_segwit_7",
+            "ldk-node's on-chain wallet index",
+        );
+        assert_eq!(answer[1], absent("taproot_9"));
+
+        // An unreadable value does not hide a failed request: with the first account
+        // unreadable, each later request in turn fails, and the call fails with it.
+        let total = server.requests().len() - sent_before;
+        assert!(total >= 5, "{}", store_id);
+        for fault in [
+            Fault::ServerError,
+            Fault::AuthError,
+            Fault::Hangup,
+            Fault::NoValue,
+            Fault::NotAResponse,
+        ] {
+            for request in 0..total {
+                server.fail(request, fault, false);
+                let result = server.read(store_id, &store_keys, &asked).await;
+                let is_get = server.requests()[request].ends_with("/getObject");
+                if fault == Fault::NoValue && !is_get {
+                    continue;
+                }
+                assert!(result.is_err(), "{} request {}", store_id, request);
+            }
+        }
+    }
+}
+
+/// An account never gets the index of another account. Under V1 a value moved to another
+/// account's key does not decrypt. Under V0 nothing ties a value to its key, so it decrypts:
+/// its entries are then of no keychain of this account and are reported as unidentified, never
+/// as its receive or change index.
+#[tokio::test]
+async fn a_value_of_another_account_is_never_this_accounts_index() {
+    let store_keys = keys("");
+    let asked = ["native_segwit", "native_segwit_7", "legacy"];
+    let server = Server::with_vectors().await;
+
+    let untouched = server.read("v1_both", &store_keys, &asked).await.unwrap();
+    let from = v1_key(&store_keys, "native_segwit_1", "indexer");
+    let to = v1_key(&store_keys, "native_segwit", "indexer");
+    server.put("v1_both", &to, server.get("v1_both", &from));
+    let answer = server.read("v1_both", &store_keys, &asked).await.unwrap();
+    assert_unreadable(&answer[0], "native_segwit", "could not decrypt");
+    assert_eq!(answer[1..], untouched[1..]);
+
+    let untouched = server.read("v0_both", &store_keys, &asked).await.unwrap();
+    let from = v0_key(&store_keys, "native_segwit_7", "indexer");
+    let to = v0_key(&store_keys, "native_segwit", "indexer");
+    let moved = decode_indexer(&decrypt(&store_keys, &server.get("v0_both", &from), &[])).unwrap();
+    let highest = moved.iter().map(|(_, index)| *index).max().unwrap();
+    server.put("v0_both", &to, server.get("v0_both", &from));
+    let answer = server.read("v0_both", &store_keys, &asked).await.unwrap();
+    assert_eq!(
+        answer[0],
+        LdkOnchainRevealIndex {
+            storage_suffix: "native_segwit".to_string(),
+            state: LdkOnchainIndexState::Read {
+                receive_index: None,
+                change_index: None,
+                unidentified_index: Some(highest),
+            },
+        }
+    );
+    assert_eq!(answer[1..], untouched[1..]);
+}
+
+/// Native segwit account 0 may be read from the empty-namespace key, but only when the server
+/// says its own key does not exist. An unreadable value under either key is unreadable: the
+/// older index does not stand in for it, and it is not taken for "no index".
+#[tokio::test]
+async fn the_fallback_never_covers_an_unreadable_value() {
+    let store_keys = keys("");
+    for (v0, upgraded, legacy_only) in [
+        (false, "v1_legacy_upgraded", "v1_legacy_only"),
+        (true, "v0_legacy_upgraded", "v0_legacy_only"),
+    ] {
+        let key_of = |suffix: &str| {
+            if v0 {
+                v0_key(&store_keys, suffix, "indexer")
+            } else {
+                v1_key(&store_keys, suffix, "indexer")
+            }
+        };
+        let server = Server::with_vectors().await;
+
+        // Both keys exist and the namespaced one is damaged. The stale index (19) is not used.
+        assert!(is_read(
+            &server
+                .read(upgraded, &store_keys, &ALL_TYPES)
+                .await
+                .unwrap()[2]
+        ));
+        server.put(upgraded, &key_of("native_segwit"), vec![0xff; 40]);
+        let sent_before = server.requests().len();
+        let answer = server
+            .read(upgraded, &store_keys, &ALL_TYPES)
+            .await
+            .unwrap();
+        assert_eq!(answer[0], absent("legacy"));
+        assert_eq!(answer[1], absent("nested_segwit"));
+        assert_unreadable(&answer[2], "native_segwit", "is not a stored object");
+        assert_eq!(answer[3], absent("taproot"));
+        // The empty-namespace key was not asked for: schema lookup, then one get per account.
+        let gets = server.requests()[sent_before..]
+            .iter()
+            .filter(|path| path.ends_with("/getObject"))
+            .count();
+        assert_eq!(gets, 5, "{}", upgraded);
+
+        // Only the empty-namespace key exists and it is damaged: unreadable, not absent, and
+        // only for native segwit account 0.
+        server.put(legacy_only, &key_of(""), vec![]);
+        let asked = ["native_segwit", "native_segwit_1", "taproot"];
+        let answer = server.read(legacy_only, &store_keys, &asked).await.unwrap();
+        assert_unreadable(&answer[0], "native_segwit", "could not decrypt");
+        assert_eq!(answer[1..], all_absent(&asked[1..]));
+    }
 }
 
 #[tokio::test]
@@ -924,7 +1270,7 @@ async fn a_v0_value_is_not_read_with_v1_rules_or_the_other_way_round() {
     let result = server
         .read("v1_no_wallet", &store_keys, &["native_segwit"])
         .await;
-    assert_invalid(result, "decrypt");
+    assert_all_unreadable(result, &["native_segwit"], "decrypt");
 }
 
 /// ldk-node writes the version key only for V1, but its reader also knows the value V0. A
@@ -938,7 +1284,7 @@ async fn a_stored_schema_version_v0_reads_the_v0_layout() {
         .read("v0_both", &store_keys, &suffixes)
         .await
         .unwrap();
-    assert_eq!(before.len(), 4);
+    assert_eq!(read_count(&before), 4);
     let key = schema_key(&store_keys);
     server.put(
         "v0_both",
@@ -984,9 +1330,11 @@ async fn an_entry_of_no_known_keychain_is_reported_apart() {
         read,
         [LdkOnchainRevealIndex {
             storage_suffix: "native_segwit".to_string(),
-            receive_index: None,
-            change_index: None,
-            unidentified_index: Some(19),
+            state: LdkOnchainIndexState::Read {
+                receive_index: None,
+                change_index: None,
+                unidentified_index: Some(19),
+            },
         }]
     );
 }
@@ -1152,56 +1500,67 @@ fn the_decoders_never_panic() {
 }
 
 #[tokio::test]
-async fn errors_name_no_key_and_no_secret() {
+async fn errors_and_reasons_name_no_key_and_no_secret() {
     let store_keys = keys("");
     let server = Server::with_vectors().await;
     let native = v1_key(&store_keys, "native_segwit", "indexer");
-    let mut errors = Vec::new();
+    let schema = schema_key(&store_keys);
+    let read = |suffix: &'static str| {
+        let server = &server;
+        let store_keys = &store_keys;
+        async move { server.read("v1_both", store_keys, &[suffix]).await }
+    };
+    // Each answer as text, with the number of unreadable accounts it holds.
+    let mut texts: Vec<(String, usize)> = Vec::new();
+    let mut keep = |result: Result<Vec<LdkOnchainRevealIndex>, VssError>| {
+        texts.push(match result {
+            Ok(records) => (
+                format!("{:?}", records),
+                records.iter().filter(|r| !is_read(r)).count(),
+            ),
+            Err(error) => (format!("{0} {0:?}", error), 0),
+        });
+    };
     server.put("v1_both", &native, vec![1, 2, 3]);
-    errors.push(
-        server
-            .read("v1_both", &store_keys, &["native_segwit"])
-            .await,
-    );
+    keep(read("native_segwit").await);
     server.put(
         "v1_both",
         &native,
         encrypt(&store_keys, &[9], native.as_bytes()),
     );
-    errors.push(
-        server
-            .read("v1_both", &store_keys, &["native_segwit"])
-            .await,
-    );
+    keep(read("native_segwit").await);
     server.put("v1_both", &native, encrypt(&store_keys, &[1], b""));
-    errors.push(
-        server
-            .read("v1_both", &store_keys, &["native_segwit"])
-            .await,
+    keep(read("native_segwit").await);
+    let stored_schema = server.get("v1_both", &schema);
+    server.put("v1_both", &schema, vec![1, 2, 3]);
+    keep(read("native_segwit").await);
+    server.put(
+        "v1_both",
+        &schema,
+        encrypt(&store_keys, &[9], schema.as_bytes()),
     );
-    errors.push(
-        server
-            .read("v1_both", &store_keys, &["xprv_not_a_suffix"])
-            .await,
-    );
+    keep(read("native_segwit").await);
+    server.put("v1_both", &schema, stored_schema);
+    keep(read("xprv_not_a_suffix").await);
     server.fail(0, Fault::ServerError, true);
-    errors.push(
-        server
-            .read("v1_both", &store_keys, &["native_segwit"])
-            .await,
-    );
+    keep(read("native_segwit").await);
+    server.fail(1, Fault::NoValue, false);
+    keep(read("native_segwit").await);
 
     let secrets = [
         native.clone(),
+        schema.clone(),
         store_keys.key_obfuscator.obfuscate("indexer"),
+        store_keys.key_obfuscator.obfuscate("vss_schema_version"),
         Xpriv::new_master(bitcoin::Network::Bitcoin, &store_keys.seed)
             .unwrap()
             .to_string(),
         "abandon".to_string(),
         "xprv".to_string(),
     ];
-    for error in errors {
-        let text = format!("{0} {0:?}", error.unwrap_err());
+    let unreadable: Vec<usize> = texts.iter().map(|(_, count)| *count).collect();
+    assert_eq!(unreadable, [1, 1, 1, 1, 1, 0, 0, 0]);
+    for (text, _) in texts {
         for secret in &secrets {
             assert!(!text.contains(secret.as_str()), "{}", text);
         }
@@ -1217,7 +1576,7 @@ async fn only_a_complete_key_listing_says_that_the_store_is_unused() {
     let read = |store_id: &'static str| server.read(store_id, &store_keys, &ALL_TYPES);
 
     // A real empty store, as the VSS server answers for it.
-    assert_eq!(read("never_used").await.unwrap(), []);
+    assert_eq!(read("never_used").await.unwrap(), all_absent(&ALL_TYPES));
 
     // 200 with an empty body, and a reply without the store version.
     for listing in [Listing::EmptyBody, Listing::NoStoreVersion] {
@@ -1228,7 +1587,7 @@ async fn only_a_complete_key_listing_says_that_the_store_is_unused() {
 
     // Empty pages that point on are followed: to the keys of a V0 store, or to the end.
     server.list(Listing::EmptyPagesFirst(3));
-    assert_eq!(read("v0_both").await.unwrap().len(), 3);
+    assert_eq!(read_count(&read("v0_both").await.unwrap()), 3);
     let listed = |server: &Server| {
         let paths = server.requests();
         paths
@@ -1237,7 +1596,7 @@ async fn only_a_complete_key_listing_says_that_the_store_is_unused() {
             .count()
     };
     server.list(Listing::EmptyPagesFirst(3));
-    assert_eq!(read("never_used").await.unwrap(), []);
+    assert_eq!(read("never_used").await.unwrap(), all_absent(&ALL_TYPES));
     assert_eq!(listed(&server), 4);
 
     // A listing that never proves its end.
@@ -1251,11 +1610,11 @@ async fn only_a_complete_key_listing_says_that_the_store_is_unused() {
 
     // A store with a version key is not listed at all.
     server.list(Listing::EmptyBody);
-    assert_eq!(read("v1_receive_only").await.unwrap().len(), 1);
+    assert_eq!(read_count(&read("v1_receive_only").await.unwrap()), 1);
 }
 
 #[tokio::test]
-async fn an_index_no_address_can_have_is_an_error() {
+async fn an_index_no_address_can_have_makes_the_account_unreadable() {
     let store_keys = keys("");
     let server = Server::with_vectors().await;
     let native = v1_key(&store_keys, "native_segwit", "indexer");
@@ -1282,9 +1641,15 @@ async fn an_index_no_address_can_have_is_an_error() {
     for index in [1 << 31, u32::MAX] {
         server.put("v1_receive_only", &native, with_index(index));
         let result = server
-            .read("v1_receive_only", &store_keys, &["native_segwit"])
-            .await;
-        assert_invalid(result, "index out of range");
+            .read(
+                "v1_receive_only",
+                &store_keys,
+                &["native_segwit", "taproot"],
+            )
+            .await
+            .unwrap();
+        assert_unreadable(&result[0], "native_segwit", "index out of range");
+        assert_eq!(result[1], absent("taproot"));
     }
 }
 

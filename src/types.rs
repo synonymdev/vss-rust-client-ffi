@@ -110,20 +110,41 @@ impl LdkNamespace {
     }
 }
 
-/// The highest address indexes ldk-node revealed for one on-chain account, read from its wallet
-/// data in VSS. An index is the last one revealed, counted from 0: `None` means the keychain
-/// revealed no address, `Some(0)` that it revealed the first one.
+/// What ldk-node's wallet data in VSS says about one on-chain account. A read returns one
+/// record for every account that was asked for, in the order asked.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct LdkOnchainRevealIndex {
     /// The account, as ldk-node names its storage: `legacy`, `nested_segwit`, `native_segwit`
     /// or `taproot` for account 0, and `<type>_<n>` for account `n`.
     pub storage_suffix: String,
-    /// Receive keychain (`m/purpose'/coin'/account'/0/index`).
-    pub receive_index: Option<u32>,
-    /// Change keychain (`m/purpose'/coin'/account'/1/index`).
-    pub change_index: Option<u32>,
-    /// The highest index stored for a keychain that is neither of the two above. ldk-node
-    /// writes no such entry, so this is `None` for its stores. If it is ever set, treat it as
-    /// a receive index too: revealing too many addresses is safe, too few is not.
-    pub unidentified_index: Option<u32>,
+    pub state: LdkOnchainIndexState,
+}
+
+/// The outcome of reading one account's stored address indexes. An index is the last one
+/// revealed, counted from 0: `None` means the keychain revealed no address, `Some(0)` that it
+/// revealed the first one.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum LdkOnchainIndexState {
+    /// The stored value was read.
+    Read {
+        /// Receive keychain (`m/purpose'/coin'/account'/0/index`).
+        receive_index: Option<u32>,
+        /// Change keychain (`m/purpose'/coin'/account'/1/index`).
+        change_index: Option<u32>,
+        /// The highest index stored for a keychain that is neither of the two above. ldk-node
+        /// writes no such entry, so this is `None` for its stores. If it is ever set, treat it
+        /// as a receive index too: revealing too many addresses is safe, too few is not.
+        unidentified_index: Option<u32>,
+    },
+    /// The server holds no value for the account: ldk-node revealed no address for it.
+    Absent,
+    /// What the server holds for the account cannot be read, and reading again will give the
+    /// same: its value does not decrypt or decode or holds an index no address can have, or
+    /// the store's schema version, which every account's read depends on, is unreadable or
+    /// unknown. How far ldk-node went for this account is not known.
+    Unreadable {
+        /// For logs only. The wording is not part of the interface: do not match on it. It
+        /// holds no key, seed or index.
+        reason: String,
+    },
 }

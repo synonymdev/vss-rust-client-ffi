@@ -18,7 +18,7 @@
 
 use crate::errors::VssError;
 use crate::implementation::{convert_error, RandEntropySource};
-use crate::types::LdkOnchainRevealIndex;
+use crate::types::{LdkOnchainIndexState, LdkOnchainRevealIndex};
 use bitcoin::bip32::{ChildNumber, Xpriv};
 use bitcoin::hashes::{sha256, Hash};
 use bitcoin::secp256k1::{All, Secp256k1};
@@ -35,6 +35,8 @@ use zeroize::Zeroizing;
 
 const WALLET_NAMESPACE: &str = "bdk_wallet";
 const INDEXER_KEY: &str = "indexer";
+/// How a stored index is named in errors and reasons.
+const INDEX_NAME: &str = "ldk-node's on-chain wallet index";
 const SCHEMA_VERSION_KEY: &str = "vss_schema_version";
 /// The clear key prefix by which ldk-node recognises a schema V0 store.
 const V0_WALLET_PREFIX: &str = "bdk_wallet#";
@@ -388,28 +390,23 @@ fn decode_schema_version(bytes: &[u8]) -> Result<Schema, Malformed> {
 
 /// Sorts the entries into the account's receive and change keychains. An entry of neither is
 /// reported apart, so that it is never lost and never taken for one of them.
-fn attribute(
-    storage_suffix: String,
-    entries: &[([u8; 32], u32)],
-    ids: &[KeychainIds; 2],
-) -> LdkOnchainRevealIndex {
-    let mut result = LdkOnchainRevealIndex {
-        storage_suffix,
-        receive_index: None,
-        change_index: None,
-        unidentified_index: None,
-    };
+fn attribute(entries: &[([u8; 32], u32)], ids: &[KeychainIds; 2]) -> LdkOnchainIndexState {
+    let (mut receive_index, mut change_index, mut unidentified_index) = (None, None, None);
     for (descriptor_id, index) in entries {
         let slot = if ids.iter().any(|ids| ids.receive == *descriptor_id) {
-            &mut result.receive_index
+            &mut receive_index
         } else if ids.iter().any(|ids| ids.change == *descriptor_id) {
-            &mut result.change_index
+            &mut change_index
         } else {
-            &mut result.unidentified_index
+            &mut unidentified_index
         };
         *slot = Some(slot.map_or(*index, |highest: u32| highest.max(*index)));
     }
-    result
+    LdkOnchainIndexState::Read {
+        receive_index,
+        change_index,
+        unidentified_index,
+    }
 }
 
 // --- Reading ----------------------------------------------------------------------------------
@@ -418,6 +415,27 @@ struct StoreReader<'a, R: RetryPolicy<E = ExternalVssError>> {
     client: &'a ExternalVssClient<R>,
     store_id: &'a str,
     keys: &'a LdkStoreKeys,
+}
+
+/// What the server holds under one key.
+enum Stored {
+    /// The server says the key does not exist.
+    Absent,
+    /// The decrypted value.
+    Value(Vec<u8>),
+    /// The server holds a value that is not an encrypted object or does not decrypt. Asking
+    /// again gives the same bytes, so this is not a failure of the call.
+    Unreadable(String),
+}
+
+/// What the store says about its layout.
+enum StoreSchema {
+    /// ldk-node never wrote to this store.
+    Unused,
+    Known(Schema),
+    /// The version key holds something that cannot be read, or a version this reader does not
+    /// know. No value of the store can then be located or decrypted.
+    Unreadable(String),
 }
 
 impl<R: RetryPolicy<E = ExternalVssError>> StoreReader<'_, R> {
@@ -436,37 +454,47 @@ impl<R: RetryPolicy<E = ExternalVssError>> StoreReader<'_, R> {
         }
     }
 
-    /// `Ok(None)` only when the server says the key does not exist. A value that cannot be
-    /// decrypted is an error, never a missing key. `what` names the value in errors.
+    /// `Absent` only when the server says the key does not exist, and `Unreadable` only for
+    /// bytes the server stores. Every failure of the request itself, a reply without a value
+    /// included, is an `Err`: another try may succeed. `what` names the value.
     async fn read(
         &self,
         storage_key: String,
         associated_data: &[u8],
         what: &str,
-    ) -> Result<Option<Vec<u8>>, VssError> {
+    ) -> Result<Stored, VssError> {
         let request = GetObjectRequest {
             store_id: self.store_id.to_string(),
             key: storage_key,
         };
         let response = match self.client.get_object(&request).await {
             Ok(response) => response,
-            Err(ExternalVssError::NoSuchKeyError(_)) => return Ok(None),
+            Err(ExternalVssError::NoSuchKeyError(_)) => return Ok(Stored::Absent),
             Err(e) => return Err(convert_error(e, "ldk_onchain_reveal_indexes")),
         };
         let stored = response
             .value
             .ok_or_else(|| invalid(&format!("the server sent no value for {}", what)))?;
-        let storable = Storable::decode(&stored.value[..])
-            .map_err(|_| invalid(&format!("{} is not a stored object", what)))?;
-        let (value, _) = StorableBuilder::new(RandEntropySource)
-            .deconstruct(storable, &self.keys.data_encryption_key, associated_data)
-            .map_err(|_| invalid(&format!("could not decrypt {}", what)))?;
-        Ok(Some(value))
+        let Ok(storable) = Storable::decode(&stored.value[..]) else {
+            return Ok(Stored::Unreadable(format!(
+                "{} is not a stored object",
+                what
+            )));
+        };
+        Ok(
+            match StorableBuilder::new(RandEntropySource).deconstruct(
+                storable,
+                &self.keys.data_encryption_key,
+                associated_data,
+            ) {
+                Ok((value, _)) => Stored::Value(value),
+                Err(_) => Stored::Unreadable(format!("could not decrypt {}", what)),
+            },
+        )
     }
 
-    /// Finds the schema as ldk-node does at start, except that it writes nothing. `None` means
-    /// ldk-node never wrote to this store.
-    async fn schema(&self) -> Result<Option<Schema>, VssError> {
+    /// Finds the schema as ldk-node does at start, except that it writes nothing.
+    async fn schema(&self) -> Result<StoreSchema, VssError> {
         let obfuscator = &self.keys.key_obfuscator;
         let storage_key = format!(
             "{}#{}",
@@ -475,13 +503,18 @@ impl<R: RetryPolicy<E = ExternalVssError>> StoreReader<'_, R> {
         );
         let associated_data = storage_key.clone();
         let what = "ldk-node's schema version";
-        if let Some(value) = self
+        match self
             .read(storage_key, associated_data.as_bytes(), what)
             .await?
         {
-            return decode_schema_version(&value)
-                .map(Some)
-                .map_err(|e| invalid(&format!("could not read {}: {}", what, e.0)));
+            Stored::Absent => {}
+            Stored::Unreadable(reason) => return Ok(StoreSchema::Unreadable(reason)),
+            Stored::Value(value) => {
+                return Ok(match decode_schema_version(&value) {
+                    Ok(schema) => StoreSchema::Known(schema),
+                    Err(e) => StoreSchema::Unreadable(format!("could not read {}: {}", what, e.0)),
+                })
+            }
         }
 
         // No version key: a store older than the key, which holds wallet keys under the clear
@@ -511,10 +544,10 @@ impl<R: RetryPolicy<E = ExternalVssError>> StoreReader<'_, R> {
                 ));
             }
             if !response.key_versions.is_empty() {
-                return Ok(Some(Schema::V0));
+                return Ok(StoreSchema::Known(Schema::V0));
             }
             match response.next_page_token {
-                Some(token) if token.is_empty() => return Ok(None),
+                Some(token) if token.is_empty() => return Ok(StoreSchema::Unused),
                 Some(token) if page_token.as_ref() != Some(&token) => page_token = Some(token),
                 Some(_) => return Err(invalid("the server's key listing repeats a page")),
                 None => return Err(invalid("the server's key listing has no end mark")),
@@ -523,26 +556,45 @@ impl<R: RetryPolicy<E = ExternalVssError>> StoreReader<'_, R> {
         Err(invalid("the server's key listing does not end"))
     }
 
-    async fn indexer(
-        &self,
-        schema: Schema,
-        secondary_namespace: &str,
-    ) -> Result<Option<Vec<u8>>, VssError> {
+    async fn indexer(&self, schema: Schema, secondary_namespace: &str) -> Result<Stored, VssError> {
         let storage_key = self.storage_key(schema, secondary_namespace, INDEXER_KEY);
         let associated_data = match schema {
             Schema::V1 => storage_key.clone().into_bytes(),
             Schema::V0 => Vec::new(),
         };
-        self.read(
-            storage_key,
-            &associated_data,
-            "ldk-node's on-chain wallet index",
-        )
-        .await
+        self.read(storage_key, &associated_data, INDEX_NAME).await
+    }
+
+    /// One account's state. An `Err` is a failure of a request, never of the stored value.
+    async fn account(
+        &self,
+        schema: Schema,
+        account: &AccountToRead,
+    ) -> Result<LdkOnchainIndexState, VssError> {
+        let suffix = account.storage_suffix.as_str();
+        let mut stored = self.indexer(schema, suffix).await?;
+        // Only a key the server says is missing falls back. A value that is there and cannot
+        // be read is the account's value, and the older one must not stand in for it.
+        if matches!(stored, Stored::Absent) && suffix == LEGACY_FALLBACK_SUFFIX {
+            stored = self.indexer(schema, "").await?;
+        }
+        let unreadable = |reason: String| LdkOnchainIndexState::Unreadable { reason };
+        Ok(match stored {
+            Stored::Absent => LdkOnchainIndexState::Absent,
+            Stored::Unreadable(reason) => unreadable(reason),
+            Stored::Value(value) => match decode_indexer(&value) {
+                Err(e) => unreadable(format!("could not read {}: {}", INDEX_NAME, e.0)),
+                // ldk-node's reader takes any u32, but no address has an index above this.
+                Ok(entries) if entries.iter().any(|(_, index)| *index > MAX_ADDRESS_INDEX) => {
+                    unreadable(format!("could not read {}: index out of range", INDEX_NAME))
+                }
+                Ok(entries) => attribute(&entries, &account.ids),
+            },
+        })
     }
 }
 
-/// See `vss_ldk_onchain_reveal_indexes`.
+/// See `vss_ldk_onchain_reveal_indexes`. One record per account, in the order given.
 pub(crate) async fn read_reveal_indexes<R: RetryPolicy<E = ExternalVssError>>(
     client: &ExternalVssClient<R>,
     store_id: &str,
@@ -554,32 +606,20 @@ pub(crate) async fn read_reveal_indexes<R: RetryPolicy<E = ExternalVssError>>(
         store_id,
         keys,
     };
-    let Some(schema) = reader.schema().await? else {
-        return Ok(Vec::new());
-    };
-
-    let mut results = Vec::new();
+    let schema = reader.schema().await?;
+    let mut results = Vec::with_capacity(accounts.len());
     for account in accounts {
-        let suffix = account.storage_suffix;
-        let mut stored = reader.indexer(schema, &suffix).await?;
-        if stored.is_none() && suffix == LEGACY_FALLBACK_SUFFIX {
-            stored = reader.indexer(schema, "").await?;
-        }
-        let Some(stored) = stored else {
-            continue;
+        let state = match &schema {
+            StoreSchema::Unused => LdkOnchainIndexState::Absent,
+            StoreSchema::Unreadable(reason) => LdkOnchainIndexState::Unreadable {
+                reason: reason.clone(),
+            },
+            StoreSchema::Known(schema) => reader.account(*schema, &account).await?,
         };
-        let unreadable = |reason: &str| {
-            invalid(&format!(
-                "could not read ldk-node's on-chain wallet index of {}: {}",
-                suffix, reason
-            ))
-        };
-        let entries = decode_indexer(&stored).map_err(|e| unreadable(e.0))?;
-        // ldk-node's reader takes any u32, but no address has an index above this.
-        if entries.iter().any(|(_, index)| *index > MAX_ADDRESS_INDEX) {
-            return Err(unreadable("index out of range"));
-        }
-        results.push(attribute(suffix.clone(), &entries, &account.ids));
+        results.push(LdkOnchainRevealIndex {
+            storage_suffix: account.storage_suffix,
+            state,
+        });
     }
     Ok(results)
 }

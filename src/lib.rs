@@ -678,19 +678,26 @@ pub async fn vss_ldk_list_all_keys() -> Result<Vec<KeyVersion>, VssError> {
 /// client still holds what it has held since it was created: the store's data encryption key
 /// and key obfuscator, and the LNURL-auth key.
 ///
-/// `Ok` holds one record per account that has a stored index. An account that is absent has
-/// none: ldk-node revealed no address for it. `Ok` is empty when ldk-node never wrote to this
-/// store.
+/// `Ok` holds one record for every account asked for, in the order asked, a repeated suffix
+/// once. Its `state` is one of:
+/// - `Read`: the stored indexes.
+/// - `Absent`: the server holds no value for the account, so ldk-node revealed no address for
+///   it. Every account is `Absent` when ldk-node never wrote to this store.
+/// - `Unreadable`: the server holds something for the account that cannot be decrypted or
+///   decoded, or that holds an index no address can have. Every account is `Unreadable` when
+///   the store's schema version cannot be read or is unknown, because no value can then be
+///   located. Asking again gives the same, so the caller must not wait for it; how far
+///   ldk-node went for the account stays unknown. The other accounts are still answered.
 ///
-/// An empty `Ok` does not prove that the wallet is new. A wrong store ID, or a client created
-/// with another wallet's mnemonic, addresses a store that holds nothing for this wallet and
-/// gives the same empty answer. The caller must know from elsewhere that it is asking the
+/// All accounts `Absent` does not prove that the wallet is new. A wrong store ID, or a client
+/// created with another wallet's mnemonic, addresses a store that holds nothing for this
+/// wallet and gives the same answer. The caller must know from elsewhere that it is asking the
 /// store this wallet's ldk-node used.
 ///
-/// Every failure to read is an `Err` and never looks like an absent account: no connection, a
-/// rejected login, a server error, a key listing that is not complete, a value that cannot be
-/// decrypted or decoded, an unknown schema or serialization version, an index no address can
-/// have, an unknown suffix, an empty list or a mnemonic that is not the client's.
+/// `Err` is for what another try or another call can change, and it never stands for an
+/// absent or an unreadable account: no connection, a rejected login, a server error, a get
+/// answered without a value, a key listing that is not complete, an unknown suffix, an empty
+/// list or a mnemonic that is not the client's. An `Err` gives no account.
 #[uniffi::export(default(passphrase = None))]
 pub async fn vss_ldk_onchain_reveal_indexes(
     storage_suffixes: Vec<String>,
