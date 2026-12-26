@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.30 - 2026-12-25
 
 - Add `vss_ldk_onchain_reveal_indexes`: reads the highest receive and change address indexes ldk-node revealed per on-chain account, from the BDK wallet data it keeps in VSS, without a node and without writing. It reads ldk-node's schema V0 and V1 stores and the empty-namespace key of wallets created before ldk-node v0.7.0-rc.20. It takes the mnemonic for the call and keeps no wallet key. A missing account means no address was revealed; every failure to read is an error, and so is a key listing that does not prove an unused store. Checked against ldk-node v0.7.0-rc.94 with vectors written by that version's own code.
 
