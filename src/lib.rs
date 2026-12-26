@@ -6,6 +6,7 @@ mod errors;
 mod ffi_tests;
 mod implementation;
 mod ldk_client;
+mod ldk_onchain;
 mod lnurl_auth;
 mod merge;
 mod migration_status;
@@ -661,5 +662,66 @@ pub async fn vss_ldk_list_all_keys() -> Result<Vec<KeyVersion>, VssError> {
     execute_async!(async move {
         let client = try_get_ldk_client()?;
         client.list_all_keys().await
+    })
+}
+
+/// Reads the highest address indexes ldk-node revealed for the given on-chain accounts, from
+/// the wallet data ldk-node keeps in VSS. It needs no running node and writes nothing.
+///
+/// `storage_suffixes` names the accounts as ldk-node does: `legacy`, `nested_segwit`,
+/// `native_segwit` or `taproot` for account 0, and `<type>_<n>` for account `n` from 1.
+///
+/// `mnemonic` and `passphrase` must be the ones the LDK client was created with. They tell the
+/// receive keychain from the change keychain. This call's copies of the mnemonic, the
+/// passphrase, the seed and the wallet keys derived from it are overwritten before the first
+/// request is sent, as far as the types allow, and this call adds no key to the client. The
+/// client still holds what it has held since it was created: the store's data encryption key
+/// and key obfuscator, and the LNURL-auth key.
+///
+/// `Ok` holds one record for every account asked for, in the order asked, a repeated suffix
+/// once. Its `state` is one of:
+/// - `Read`: the stored indexes.
+/// - `Absent`: the server holds no value for the account, so ldk-node revealed no address for
+///   it. Every account is `Absent` when ldk-node never wrote to this store.
+/// - `Unreadable`: the server holds something for the account that cannot be decrypted or
+///   decoded, or that holds an index no address can have. Every account is `Unreadable` when
+///   the store's schema version cannot be read or is unknown, because no value can then be
+///   located. Asking again gives the same, so the caller must not wait for it; how far
+///   ldk-node went for the account stays unknown. The other accounts are still answered.
+///
+/// All accounts `Absent` does not prove that the wallet is new. A wrong store ID, or a client
+/// created with another wallet's mnemonic, addresses a store that holds nothing for this
+/// wallet and gives the same answer. The caller must know from elsewhere that it is asking the
+/// store this wallet's ldk-node used.
+///
+/// `Err` is for what another try or another call can change, and it never stands for an
+/// absent or an unreadable account: no connection, a rejected login, a server error, a get
+/// answered without a value or for another key, a key listing that is not complete, an unknown suffix, an empty
+/// list or a mnemonic that is not the client's. An `Err` gives no account.
+#[uniffi::export(default(passphrase = None))]
+pub async fn vss_ldk_onchain_reveal_indexes(
+    storage_suffixes: Vec<String>,
+    mnemonic: String,
+    passphrase: Option<String>,
+) -> Result<Vec<LdkOnchainRevealIndex>, VssError> {
+    use zeroize::{Zeroize, Zeroizing};
+
+    let mnemonic = Zeroizing::new(mnemonic);
+    let passphrase = Zeroizing::new(passphrase.unwrap_or_default());
+    execute_async!(async move {
+        let client = try_get_ldk_client()?;
+        // Everything that needs the secrets happens here, before any request, and they are
+        // dropped (and so overwritten) at the end of this block.
+        let accounts = {
+            let (mnemonic, passphrase) = (mnemonic, passphrase);
+            // The parse error can quote a word of the phrase, so it is dropped.
+            let mut parsed = Mnemonic::from_str(&mnemonic).map_err(|_| VssError::InvalidData {
+                error_details: "invalid mnemonic".to_string(),
+            })?;
+            let seed = Zeroizing::new(parsed.to_seed(passphrase.as_str()));
+            parsed.zeroize();
+            client.onchain_accounts(storage_suffixes, &seed)?
+        };
+        client.onchain_reveal_indexes(accounts).await
     })
 }

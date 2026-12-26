@@ -4,6 +4,7 @@ use crate::implementation::{
     convert_error, derive_data_encryption_and_obfuscation_keys, RandEntropySource,
     VSS_HARDENED_CHILD_INDEX,
 };
+use crate::ldk_onchain::{AccountToRead, LdkStoreKeys};
 use crate::lnurl_auth::{ldk_lnurl_auth_xprv, lnurl_auth_header_provider};
 use bitcoin::bip32::{ChildNumber, Xpriv};
 use bitcoin::secp256k1::Secp256k1;
@@ -22,6 +23,7 @@ use vss_client_ng::util::retry::{
     MaxAttemptsRetryPolicy, MaxTotalDelayRetryPolicy, RetryPolicy,
 };
 use vss_client_ng::util::storable_builder::StorableBuilder;
+use zeroize::Zeroize;
 
 type LdkRetryPolicy = FilteredRetryPolicy<
     JitteredRetryPolicy<
@@ -55,7 +57,44 @@ pub struct LdkVssClient {
     pub(crate) store_id: String,
     pub(crate) storable_builder: Arc<StorableBuilder<RandEntropySource>>,
     pub(crate) data_encryption_key: [u8; 32],
-    key_obfuscator: Arc<KeyObfuscator>,
+    store_keys: Arc<LdkStoreKeys>,
+}
+
+/// Derives what ldk-node derives from the wallet seed for its VSS store: from the key at
+/// `m/877'`, the data encryption key and the key obfuscator.
+///
+/// The master key, the `m/877'` key, the VSS seed and this function's copy of the obfuscation
+/// key are overwritten before it returns. That is best effort: these are `Copy` types, and the
+/// copies the compiler and the libraries make on the way (inside the derivation, the key
+/// derivation helper and the obfuscator) are not reached.
+pub(crate) fn ldk_store_keys(seed: &[u8; 64]) -> Result<LdkStoreKeys, VssError> {
+    let secp = Secp256k1::new();
+    let mut ldk_master_xprv =
+        Xpriv::new_master(Network::Bitcoin, seed).map_err(|e| VssError::ConnectionError {
+            error_details: format!("Failed to create LDK master key: {}", e),
+        })?;
+    let derived = ldk_master_xprv.derive_priv(
+        &secp,
+        &[ChildNumber::Hardened {
+            index: VSS_HARDENED_CHILD_INDEX,
+        }],
+    );
+    ldk_master_xprv.private_key.non_secure_erase();
+    let mut ldk_vss_xprv = derived.map_err(|e| VssError::ConnectionError {
+        error_details: format!("Failed to derive LDK VSS key: {}", e),
+    })?;
+    let mut vss_seed: [u8; 32] = ldk_vss_xprv.private_key.secret_bytes();
+    ldk_vss_xprv.private_key.non_secure_erase();
+
+    let (data_encryption_key, mut obfuscation_master_key) =
+        derive_data_encryption_and_obfuscation_keys(&vss_seed);
+    vss_seed.zeroize();
+    let key_obfuscator = KeyObfuscator::new(obfuscation_master_key);
+    obfuscation_master_key.zeroize();
+    Ok(LdkStoreKeys {
+        data_encryption_key,
+        key_obfuscator,
+    })
 }
 
 impl LdkVssClient {
@@ -67,8 +106,6 @@ impl LdkVssClient {
         lnurl_auth_server_url: String,
         key_domain: Option<String>,
     ) -> Result<Self, VssError> {
-        let secp = Secp256k1::new();
-
         // LNURL-auth: from full 64-byte seed (same server identity as ldk-node)
         let lnurl_auth_xprv = ldk_lnurl_auth_xprv(&seed)?;
         let fresh_migration_reader = crate::migration_status::FreshMigrationReader::new(
@@ -80,26 +117,7 @@ impl LdkVssClient {
         let header_provider =
             lnurl_auth_header_provider(lnurl_auth_xprv, lnurl_auth_server_url, key_domain)?;
 
-        // LDK keys: from full 64-byte seed (matching ldk-node exactly)
-        let ldk_master_xprv =
-            Xpriv::new_master(Network::Bitcoin, &seed).map_err(|e| VssError::ConnectionError {
-                error_details: format!("Failed to create LDK master key: {}", e),
-            })?;
-        let ldk_vss_xprv = ldk_master_xprv
-            .derive_priv(
-                &secp,
-                &[ChildNumber::Hardened {
-                    index: VSS_HARDENED_CHILD_INDEX,
-                }],
-            )
-            .map_err(|e| VssError::ConnectionError {
-                error_details: format!("Failed to derive LDK VSS key: {}", e),
-            })?;
-        let vss_seed: [u8; 32] = ldk_vss_xprv.private_key.secret_bytes();
-
-        let (data_encryption_key, obfuscation_master_key) =
-            derive_data_encryption_and_obfuscation_keys(&vss_seed);
-        let key_obfuscator = Arc::new(KeyObfuscator::new(obfuscation_master_key));
+        let store_keys = ldk_store_keys(&seed)?;
 
         let retry_policy = ExponentialBackoffRetryPolicy::new(std::time::Duration::from_millis(10))
             .with_max_attempts(10)
@@ -126,9 +144,40 @@ impl LdkVssClient {
             fresh_migration_reader,
             store_id,
             storable_builder: Arc::new(StorableBuilder::new(RandEntropySource)),
-            data_encryption_key,
-            key_obfuscator,
+            data_encryption_key: store_keys.data_encryption_key,
+            store_keys: Arc::new(store_keys),
         })
+    }
+
+    /// Checks that `seed` is the seed this client was made with, and derives from it what
+    /// `onchain_reveal_indexes` needs to tell the receive keychain from the change keychain.
+    /// It makes no request, so the caller can drop the seed before reading.
+    pub(crate) fn onchain_accounts(
+        &self,
+        storage_suffixes: Vec<String>,
+        seed: &[u8; 64],
+    ) -> Result<Vec<AccountToRead>, VssError> {
+        if !crate::ldk_onchain::seed_matches(&self.store_keys, seed)? {
+            return Err(VssError::InvalidData {
+                error_details: "the mnemonic is not the one the LDK client was created with"
+                    .to_string(),
+            });
+        }
+        crate::ldk_onchain::accounts_to_read(seed, storage_suffixes)
+    }
+
+    /// The highest address indexes ldk-node revealed, per on-chain account. Reads only.
+    pub(crate) async fn onchain_reveal_indexes(
+        &self,
+        accounts: Vec<AccountToRead>,
+    ) -> Result<Vec<LdkOnchainRevealIndex>, VssError> {
+        crate::ldk_onchain::read_reveal_indexes(
+            &self.inner,
+            &self.store_id,
+            &self.store_keys,
+            accounts,
+        )
+        .await
     }
 
     /// Retrieves a value by key using ldk-node's namespaced key format.
@@ -243,8 +292,8 @@ impl LdkVssClient {
         let primary = namespace.primary();
         let secondary = namespace.secondary();
         let prefix = format!("{}#{}", primary, secondary);
-        let obfuscated_prefix = self.key_obfuscator.obfuscate(&prefix);
-        let obfuscated_key = self.key_obfuscator.obfuscate(key);
+        let obfuscated_prefix = self.store_keys.key_obfuscator.obfuscate(&prefix);
+        let obfuscated_key = self.store_keys.key_obfuscator.obfuscate(key);
         format!("{}#{}", obfuscated_prefix, obfuscated_key)
     }
 
@@ -253,19 +302,19 @@ impl LdkVssClient {
         let primary = namespace.primary();
         let secondary = namespace.secondary();
         let prefix = format!("{}#{}", primary, secondary);
-        self.key_obfuscator.obfuscate(&prefix)
+        self.store_keys.key_obfuscator.obfuscate(&prefix)
     }
 
     /// Tries to deobfuscate a storage key (handles both V0 and V1 formats).
     fn try_deobfuscate(&self, storage_key: &str) -> Option<String> {
         // V0/V1 with namespace: prefix#obfuscated_key -> split on last '#'
         if let Some((_prefix, obfuscated_key)) = storage_key.rsplit_once('#') {
-            if let Ok(key) = self.key_obfuscator.deobfuscate(obfuscated_key) {
+            if let Ok(key) = self.store_keys.key_obfuscator.deobfuscate(obfuscated_key) {
                 return Some(key);
             }
         }
         // V0/V1 default namespace: just obfuscated_key
-        self.key_obfuscator.deobfuscate(storage_key).ok()
+        self.store_keys.key_obfuscator.deobfuscate(storage_key).ok()
     }
 
     /// Lists key versions with client-side deobfuscation filtering.
