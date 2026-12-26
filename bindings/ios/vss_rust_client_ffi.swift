@@ -4925,7 +4925,7 @@ public func vssLdkListKeys(namespace: LdkNamespace)async throws  -> [KeyVersion]
  *
  * `Err` is for what another try or another call can change, and it never stands for an
  * absent or an unreadable account: no connection, a rejected login, a server error, a get
- * answered without a value, a key listing that is not complete, an unknown suffix, an empty
+ * answered without a value or for another key, a key listing that is not complete, an unknown suffix, an empty
  * list or a mnemonic that is not the client's. An `Err` gives no account.
  */
 public func vssLdkOnchainRevealIndexes(storageSuffixes: [String], mnemonic: String, passphrase: String? = nil)async throws  -> [LdkOnchainRevealIndex]  {
@@ -5375,7 +5375,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_list_keys() != 49379) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_onchain_reveal_indexes() != 24884) {
+    if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_onchain_reveal_indexes() != 2778) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vss_rust_client_ffi_checksum_func_vss_ldk_store() != 54548) {

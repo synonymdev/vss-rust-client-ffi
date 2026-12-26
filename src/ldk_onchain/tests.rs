@@ -91,6 +91,8 @@ enum Fault {
     Hangup,
     NoValue,
     NotAResponse,
+    /// A get answered with another key of the store and that key's value.
+    OtherKey,
 }
 
 /// How the server answers a key listing.
@@ -228,12 +230,28 @@ fn reply(state: &Mutex<State>, path: String, body: Vec<u8>) -> Option<(u16, Vec<
         Some(Fault::AuthError) => return Some((401, error(ErrorCode::AuthException))),
         Some(Fault::Hangup) => return None,
         Some(Fault::NotAResponse) => return Some((200, vec![0xff; 7])),
-        Some(Fault::NoValue) | None => {}
+        Some(Fault::NoValue) | Some(Fault::OtherKey) | None => {}
     }
     if path.ends_with("/getObject") {
         let request = GetObjectRequest::decode(body.as_slice()).unwrap();
         if fault == Some(Fault::NoValue) {
             return Some((200, GetObjectResponse { value: None }.encode_to_vec()));
+        }
+        if fault == Some(Fault::OtherKey) {
+            // Of the same store when it has one, else of any store.
+            let mut others: Vec<_> = state
+                .kvs
+                .iter()
+                .filter(|((_, key), _)| *key != request.key)
+                .collect();
+            others.sort_by_key(|((store_id, _), _)| *store_id != request.store_id);
+            let ((_, key), value) = others[0];
+            let value = Some(KeyValue {
+                key: key.clone(),
+                version: 1,
+                value: value.clone(),
+            });
+            return Some((200, GetObjectResponse { value }.encode_to_vec()));
         }
         let value = state
             .kvs
@@ -709,13 +727,14 @@ async fn a_failed_request_is_an_error_whichever_request_fails() {
             Fault::Hangup,
             Fault::NoValue,
             Fault::NotAResponse,
+            Fault::OtherKey,
         ] {
             for request in 0..total {
                 server.fail(request, fault, false);
                 let result = server.read(store_id, &store_keys, &ALL_TYPES).await;
                 // A get answered without a value only happens to gets.
                 let is_get = server.requests()[request].ends_with("/getObject");
-                if fault == Fault::NoValue && !is_get {
+                if matches!(fault, Fault::NoValue | Fault::OtherKey) && !is_get {
                     continue;
                 }
                 assert!(result.is_err(), "{} request {}", store_id, request);
@@ -941,6 +960,7 @@ async fn an_unknown_or_unreadable_schema_version_makes_every_account_unreadable(
         Fault::Hangup,
         Fault::NoValue,
         Fault::NotAResponse,
+        Fault::OtherKey,
     ] {
         server.fail(0, fault, false);
         assert!(server.read("v1_both", &store_keys, &asked).await.is_err());
@@ -1148,12 +1168,13 @@ async fn read_absent_and_unreadable_accounts_come_back_side_by_side() {
             Fault::Hangup,
             Fault::NoValue,
             Fault::NotAResponse,
+            Fault::OtherKey,
         ] {
             for request in 0..total {
                 server.fail(request, fault, false);
                 let result = server.read(store_id, &store_keys, &asked).await;
                 let is_get = server.requests()[request].ends_with("/getObject");
-                if fault == Fault::NoValue && !is_get {
+                if matches!(fault, Fault::NoValue | Fault::OtherKey) && !is_get {
                     continue;
                 }
                 assert!(result.is_err(), "{} request {}", store_id, request);
@@ -1516,7 +1537,10 @@ async fn errors_and_reasons_name_no_key_and_no_secret() {
         texts.push(match result {
             Ok(records) => (
                 format!("{:?}", records),
-                records.iter().filter(|r| !is_read(r)).count(),
+                records
+                    .iter()
+                    .filter(|r| matches!(r.state, LdkOnchainIndexState::Unreadable { .. }))
+                    .count(),
             ),
             Err(error) => (format!("{0} {0:?}", error), 0),
         });
@@ -1546,6 +1570,8 @@ async fn errors_and_reasons_name_no_key_and_no_secret() {
     keep(read("native_segwit").await);
     server.fail(1, Fault::NoValue, false);
     keep(read("native_segwit").await);
+    server.fail(1, Fault::OtherKey, false);
+    keep(read("native_segwit").await);
 
     let secrets = [
         native.clone(),
@@ -1559,7 +1585,7 @@ async fn errors_and_reasons_name_no_key_and_no_secret() {
         "xprv".to_string(),
     ];
     let unreadable: Vec<usize> = texts.iter().map(|(_, count)| *count).collect();
-    assert_eq!(unreadable, [1, 1, 1, 1, 1, 0, 0, 0]);
+    assert_eq!(unreadable, [1, 1, 1, 1, 1, 0, 0, 0, 0]);
     for (text, _) in texts {
         for secret in &secrets {
             assert!(!text.contains(secret.as_str()), "{}", text);
@@ -1739,6 +1765,121 @@ fn a_fresh_run_of_the_generator_gives_the_same_vectors() {
     assert!(committed_objects > 150);
     assert_eq!(committed_objects, fresh_objects);
     assert!(committed == fresh, "the vectors differ from a fresh run");
+}
+
+/// The VSS server answers a get with the row it selected by the key, key included. A reply
+/// that names another key is not the account's value. It is an error of the call, which a
+/// later try can get past, and neither an answer nor a final "unreadable".
+#[tokio::test]
+async fn a_reply_for_another_key_is_an_error_of_the_call() {
+    let store_keys = keys("");
+    let asked = ["native_segwit", "taproot", "legacy"];
+    // In a V0 store another account's value decrypts, so only the key tells it apart.
+    for store_id in ["v0_both", "v1_both", "v1_legacy_only", "v0_legacy_only"] {
+        let server = Server::with_vectors().await;
+        let untouched = server.read(store_id, &store_keys, &asked).await.unwrap();
+        let total = server.requests().len();
+        let mut gets = 0;
+        for request in 0..total {
+            server.fail(request, Fault::OtherKey, false);
+            let result = server.read(store_id, &store_keys, &asked).await;
+            if !server.requests()[request].ends_with("/getObject") {
+                continue;
+            }
+            gets += 1;
+            match result {
+                Err(VssError::InvalidData { error_details }) => {
+                    assert!(error_details.contains("another key"), "{}", error_details)
+                }
+                other => panic!("{} request {}: {:?}", store_id, request, other),
+            }
+        }
+        assert!(gets >= 3, "{}", store_id);
+        // The fault is gone with the next read.
+        server.fail(usize::MAX, Fault::OtherKey, false);
+        assert_eq!(
+            server.read(store_id, &store_keys, &asked).await.unwrap(),
+            untouched
+        );
+    }
+}
+
+/// The mnemonic given to the call must be the one the LDK client was made with. With another
+/// one the store's values would still decrypt, with the client's key, but the keychains
+/// derived from the mnemonic would match no stored entry: every index would come back as
+/// unidentified. So it is refused before anything is asked of the server.
+#[tokio::test]
+async fn a_mnemonic_that_is_not_the_clients_is_refused_before_any_request() {
+    let _guard = crate::FFI_TEST_LOCK.lock().await;
+    let server = Server::with_vectors().await;
+    let mnemonic = vectors()["mnemonic"].as_str().unwrap().to_string();
+    let other = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    let suffixes = || vec!["native_segwit".to_string(), "taproot".to_string()];
+    let seed_of = |mnemonic: &str, passphrase: &str| {
+        bip39::Mnemonic::from_str(mnemonic)
+            .unwrap()
+            .to_seed(passphrase)
+    };
+
+    // The client method the exported call uses.
+    let client = crate::ldk_client::LdkVssClient::new_with_lnurl_auth(
+        server.url.clone(),
+        "v1_both".to_string(),
+        seed_of(&mnemonic, ""),
+        "http://127.0.0.1:1/auth".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let accounts = client
+        .onchain_accounts(suffixes(), &seed_of(&mnemonic, ""))
+        .unwrap();
+    assert_eq!(accounts.len(), 2);
+    for wrong in [seed_of(other, ""), seed_of(&mnemonic, "passphrase")] {
+        match client.onchain_accounts(suffixes(), &wrong) {
+            Err(VssError::InvalidData { error_details }) => {
+                assert!(error_details.contains("not the one"), "{}", error_details)
+            }
+            _ => panic!("another seed was accepted"),
+        }
+    }
+
+    // The exported call itself, with the client set up as the apps do.
+    crate::vss_new_ldk_client_with_lnurl_auth(
+        server.url.clone(),
+        "v1_both".to_string(),
+        mnemonic.clone(),
+        None,
+        "http://127.0.0.1:1/auth".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    for (wrong_mnemonic, passphrase) in [
+        (other.to_string(), None),
+        (mnemonic.clone(), Some("passphrase".to_string())),
+    ] {
+        let result =
+            crate::vss_ldk_onchain_reveal_indexes(suffixes(), wrong_mnemonic, passphrase).await;
+        match result {
+            Err(VssError::InvalidData { error_details }) => {
+                assert!(error_details.contains("not the one"), "{}", error_details)
+            }
+            other => panic!("another mnemonic was accepted: {:?}", other),
+        }
+    }
+    let not_a_mnemonic =
+        crate::vss_ldk_onchain_reveal_indexes(suffixes(), "abandon abandon".to_string(), None)
+            .await;
+    match not_a_mnemonic {
+        Err(VssError::InvalidData { error_details }) => {
+            assert_eq!(error_details, "invalid mnemonic")
+        }
+        other => panic!("{:?}", other),
+    }
+    crate::vss_shutdown_ldk_client();
+    // None of these calls reached the server.
+    assert!(server.requests().is_empty());
 }
 
 #[tokio::test]

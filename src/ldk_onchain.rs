@@ -475,6 +475,15 @@ impl<R: RetryPolicy<E = ExternalVssError>> StoreReader<'_, R> {
         let stored = response
             .value
             .ok_or_else(|| invalid(&format!("the server sent no value for {}", what)))?;
+        // The VSS server selects the row by the key and sends the row's key back. A reply for
+        // another key is not this account's value, whatever it decrypts to, and it is the
+        // reply that is wrong, not what is stored.
+        if stored.key != request.key {
+            return Err(invalid(&format!(
+                "the server answered with another key for {}",
+                what
+            )));
+        }
         let Ok(storable) = Storable::decode(&stored.value[..]) else {
             return Ok(Stored::Unreadable(format!(
                 "{} is not a stored object",

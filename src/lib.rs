@@ -696,7 +696,7 @@ pub async fn vss_ldk_list_all_keys() -> Result<Vec<KeyVersion>, VssError> {
 ///
 /// `Err` is for what another try or another call can change, and it never stands for an
 /// absent or an unreadable account: no connection, a rejected login, a server error, a get
-/// answered without a value, a key listing that is not complete, an unknown suffix, an empty
+/// answered without a value or for another key, a key listing that is not complete, an unknown suffix, an empty
 /// list or a mnemonic that is not the client's. An `Err` gives no account.
 #[uniffi::export(default(passphrase = None))]
 pub async fn vss_ldk_onchain_reveal_indexes(
